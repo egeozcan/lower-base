@@ -495,7 +495,8 @@ test('a close hit retains its muzzle flash and impact without a backward trail',
   advance(.035);
   const projectile = effects.projectiles[0];
   assert.ok(projectile.start.z < projectile.end.z);
-  assert.equal(projectile.mesh.visible, false);
+  assert.equal(projectile.visible, false);
+  assert.equal(effects.tracers.streaks.geometry.instanceCount, 0);
   assert.equal(effects.glow.particles.filter(p => p.type === 'flash').length, 1);
   advance(.12);
   assert.deepEqual(sounds, ['cannon', 'impact']);
@@ -794,4 +795,178 @@ test('the final collapse follows the hit even after every panel on that flank is
     }
     assert.ok(near / n > far / m, team);
   }
+});
+
+function incoming(kind, id = 1) {
+  return { id, kind, source_is_unit: true, source_id: id + 10, x: -16, z: 5, source_y: 1.5,
+    target_is_unit: true, target_id: 1, target_x: 0, target_z: 5, target_y: 1.1 };
+}
+
+test('a moving vehicle takes the hit on its near face, in sync with the first arrival', t => {
+  const { snapshot, item, entity, advance, effects } = motionScene(t, 'tank');
+  const sounds = [];
+  effects.sound = (...args) => sounds.push(args);
+  item.hp = 80;
+  snapshot.shots = [incoming('rocket'), incoming('tank', 2)];
+  advance(.055);
+  const [rocket, shell] = effects.projectiles;
+  assert.ok(shell.end.x < -.75 && shell.normal.x < -.8, 'near face of the hull');
+  assert.equal(entity.hp.userData.fill.scale.x, .8);
+  assert.equal(entity.damage.wounds.length, 0);
+  assert.equal(entity.hitAt, shell.arrival);
+  assert.ok(rocket.arrival > shell.arrival);
+  assert.ok(rocket.head.y > rocket.start.y && shell.head.y > shell.start.y);
+  assert.equal(effects.tracers.rockets.count, 1);
+  const z = shell.end.z;
+  item.z += .4;
+  snapshot.shots.push(incoming('rocket', 3));
+  advance(.04);
+  assert.equal(entity.hitAt, shell.arrival, 'a later volley cannot defer the damage');
+  assert.equal(shell.end.z, z + .4);
+  advance(shell.arrival - effects.time + .001);
+  assert.ok(entity.damage.wounds.length);
+  assert.deepEqual(sounds.at(-1), ['impact', shell.end.x, shell.end.z, { size: 1, surface: 'metal' }]);
+  assert.ok(effects.glow.particles.some(p => p.type === 'spark' && p.vx < 0 && p.stretch > 1));
+  assert.ok(effects.ground.marks.some(mark => mark.z === shell.end.z));
+  const calls = sounds.length;
+  advance(0);
+  assert.equal(sounds.length, calls);
+});
+
+test('rocket smoke is spaced in the world and a placement jump or garrison breaks tracking', t => {
+  for (const hide of [false, true]) {
+    const { effects, item, snapshot, advance } = motionScene(t, 'soldier');
+    snapshot.shots = [incoming('rocket')];
+    advance(.15);
+    const [p] = effects.projectiles, end = p.end.clone();
+    const smoke = effects.smoke.particles.filter(p => p.axis);
+    assert.ok(smoke.length >= 5);
+    assert.ok(smoke.some(p => p.age > .1));
+    if (hide) item.state = 'garrison';
+    else item.x = 8;
+    advance(.04);
+    item.state = 'attack';
+    item.x = 1;
+    advance(.04);
+    assert.ok(p.end.equals(end));
+    assert.ok(smoke.every(p => p.x < -8), 'old smoke was not dragged along with the target');
+    advance(.25);
+    assert.equal(effects.projectiles.length, 0);
+    assert.equal(effects.tracers.rockets.count, 0);
+  }
+});
+
+test('a late shot in a long frame enters flight while an earlier shot keeps its last streak', t => {
+  const { snapshot, effects, advance } = motionScene(t, 'soldier');
+  const sounds = [];
+  effects.sound = (name, x, z, options) => sounds.push([name, options?.surface]);
+  snapshot.shots = [{ ...incoming('soldier'), time: .05 }, { ...incoming('rocket', 2), time: .37 }];
+  advance(.4);
+  assert.equal(effects.projectiles.length, 1);
+  assert.ok(effects.projectiles[0].head.x < -12);
+  assert.equal(effects.tracers.streaks.geometry.instanceCount, 2);
+  assert.deepEqual(sounds.at(-1), ['strike', 'soft']);
+  assert.ok(effects.glow.particles.some(p => p.type === 'flash' && p.x > -1 && p.age === 0));
+  advance(0);
+  assert.equal(effects.tracers.streaks.geometry.instanceCount, 2);
+  assert.equal(sounds.length, 3);
+  advance(.02);
+  assert.equal(effects.tracers.streaks.geometry.instanceCount, 1);
+});
+
+test('a lethal volley joins outstanding shots into one immediate destruction cue', t => {
+  const { snapshot, renderer, effects, advance } = motionScene(t, 'tank');
+  const sounds = [];
+  effects.sound = name => sounds.push(name);
+  snapshot.shots = [incoming('rocket')];
+  advance(.065);
+  snapshot.shots.push(incoming('tank', 2), incoming('soldier', 3));
+  snapshot.units = [];
+  advance(.02);
+  assert.equal(renderer.entities.size, 0);
+  assert.equal(effects.tracers.streaks.geometry.instanceCount, 3);
+  assert.equal(effects.projectiles.length, 0);
+  assert.equal(effects.remains.length, 1);
+  advance(.4);
+  assert.deepEqual(sounds, ['rocket', 'cannon', 'rifle', 'wreck']);
+});
+
+test('a building contact uses the facade, masonry audio and a single delayed damage reaction', t => {
+  const { renderer, snapshot, effects, advance } = motionScene(t, 'soldier');
+  const target = { ...facility(2, 'factory'), x: 0, z: 5, hp: 91, max_hp: 100 };
+  snapshot.buildings.push(target);
+  snapshot.shots = [{ ...incoming('tank'), target_is_unit: false, target_id: 2, target_y: 2 }];
+  let surface;
+  effects.sound = (name, x, z, options) => { surface = options?.surface; };
+  advance(.02);
+  const [p] = effects.projectiles;
+  assert.ok(p.end.x < -1.5);
+  assert.equal(effects.sections.length, 0);
+  advance(.2);
+  assert.equal(surface, 'masonry');
+  assert.equal(effects.sections.length, 1);
+  assert.equal(renderer.entities.get('b2').damage.wounds.length, 1);
+});
+
+test('reduced motion retains the two core cues without secondary flashes, shake or exhaust', t => {
+  const { snapshot, item, effects, advance } = motionScene(t, 'tank');
+  effects.reducedMotion.matches = true;
+  item.hp = 91;
+  snapshot.shots = [incoming('rocket')];
+  advance(.4);
+  assert.equal(effects.shake, 0);
+  assert.equal(effects.arcs.length, 0);
+  assert.equal(effects.smoke.particles.length, 0);
+  assert.equal(effects.glow.particles.length, 2);
+  assert.ok(effects.glow.particles.every(p => p.type === 'flash' && p.opacity < 1));
+  assert.equal(effects.fallenPieces.length, 0);
+  item.hp = 75;
+  snapshot.shots = [incoming('tank', 2)];
+  advance(.16);
+  advance(.04);
+  assert.equal(effects.fallenPieces.length, 0);
+  assert.equal(effects.ground.clods.length, 0);
+  assert.ok(effects.ground.marks.length > 0);
+});
+
+test('crossing the critical threshold does not start a fire or limp before arrival', t => {
+  const { snapshot, item, entity, effects, advance } = motionScene(t, 'tank');
+  item.hp = 80;
+  advance(.04);
+  item.hp = 20;
+  snapshot.shots = [incoming('rocket')];
+  advance(.2);
+  assert.equal(entity.hp.userData.fill.scale.x, .2);
+  assert.equal(entity.hurt, 0);
+  assert.ok(!effects.glow.particles.some(p => p.type === 'flame'));
+  advance(.2);
+  assert.ok(entity.hurt > 0);
+  assert.ok(effects.glow.particles.some(p => p.type === 'flame'));
+});
+
+test('compact volleys bound GPU batches, reserve flash slots and release everything on reset', () => {
+  const scene = new THREE.Scene();
+  const effects = new CombatEffects(scene, true, {
+    grass: { meshes: [], spots: [] }, trees: { trunks: null, meshes: [], spots: [] },
+  });
+  const camera = makeCamera();
+  const { streaks, rockets } = effects.tracers;
+  const count = scene.children.length;
+  for (let i = 0; i < effects.glow.capacity; i++) effects.emit('flame', new THREE.Vector3(1, 1, 1));
+  for (let i = 0; i < effects.shotLimit; i++) effects.fire(incoming('rocket', i));
+  assert.equal(effects.fire(incoming('rocket', 999)), effects.time, 'overflow cannot block model damage');
+  effects.update(.12, camera);
+  assert.equal(scene.children.length, count);
+  assert.equal(streaks.geometry.instanceCount, effects.shotLimit);
+  assert.equal(rockets.count, effects.shotLimit);
+  assert.equal(effects.glow.particles.filter(p => p.priority).length, effects.shotLimit);
+  assert.ok(effects.smoke.particles.length <= effects.smoke.capacity);
+  effects.clear();
+  assert.equal(streaks.geometry.instanceCount + rockets.count + effects.projectiles.length, 0);
+  let disposed = 0;
+  for (const mesh of [streaks, rockets]) mesh.geometry.addEventListener('dispose', () => disposed++);
+  effects.dispose();
+  assert.equal(disposed, 2);
+  assert.equal(streaks.parent, null);
+  assert.equal(rockets.parent, null);
 });

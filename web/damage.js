@@ -135,6 +135,15 @@ function tornSection(entry, pivot) {
   return geometry;
 }
 
+// Keep scenery, markings and dressings out of both contact and deformation.
+export function isDamageSurface(object, model) {
+  if (!object.isMesh || object.isInstancedMesh) return false;
+  for (let node = object; node && node !== model; node = node.parent) {
+    if (node.userData.decoration || node.userData.bandages || node.userData.scars) return false;
+  }
+  return true;
+}
+
 export class ModelDamage {
   /**
    * `materials.soot` maps a model material to its shared soot variant and
@@ -201,12 +210,7 @@ export class ModelDamage {
     this.parts = []; this.height = 0; this.halfX = 0; this.halfZ = 0;
     this.partByMesh = new Map();
     this.model.traverse(object => {
-      if (!object.isMesh || object.isInstancedMesh || object.userData.decoration || object.userData.bandages || object.userData.scars) return;
-      let ancestor = object.parent;
-      while (ancestor && ancestor !== this.model) {
-        if (ancestor.userData.decoration || ancestor.userData.bandages || ancestor.userData.scars) return;
-        ancestor = ancestor.parent;
-      }
+      if (!isDamageSurface(object, this.model)) return;
       const position = object.geometry.attributes.position;
       object.geometry.setAttribute('soot', new THREE.BufferAttribute(new Float32Array(position.count), 1));
       object.material = this.materials.soot(object.material, this.isFacility);

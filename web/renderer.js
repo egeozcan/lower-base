@@ -1709,6 +1709,7 @@ export class BattlefieldRenderer {
     this.camera.lookAt(0, 0, focusZ);
     this.camera.updateMatrixWorld();
     this.camera.left = -height * aspect / 2; this.camera.right = height * aspect / 2;
+    this.combatEffects.tracers.setPixelSize(height / h);
     this.camera.top = height / 2; this.camera.bottom = -height / 2; this.camera.updateProjectionMatrix();
   }
   reset() {
@@ -1781,12 +1782,14 @@ export class BattlefieldRenderer {
     // Pose the shooter before sampling its muzzle, even for newly placed units.
     const reducedMotion = this.combatEffects.reducedMotion.matches;
     const motion = { dt, time, effects: this.combatEffects, compact: this.compact, reduced: reducedMotion };
-    const shots = [], firing = new Map();
+    const shots = [], firing = new Map(), receiving = new Set();
     for (const shot of snapshot.shots || []) {
       if (shot.id <= this.lastShotId) continue;
       this.lastShotId = shot.id;
       const key = `${shot.source_is_unit ? 'u' : 'b'}${shot.source_id}`;
-      shots.push({ key, shot });
+      const target = `${shot.target_is_unit ? 'u' : 'b'}${shot.target_id}`;
+      shots.push({ key, target, shot });
+      receiving.add(target);
       firing.set(key, shot);
     }
     let driving = 0;
@@ -1836,9 +1839,14 @@ export class BattlefieldRenderer {
           // Which way a battered vehicle lists, or which leg a wounded soldier favors.
           list}; this.entities.set(key, entity);
       }
-      const fraction = entity.fraction = Math.max(0, item.hp / item.max_hp), state = condition(fraction);
+      // Pose before sampling the shot. Use the last visible damage stage
+      // until contact, while health bars always use the current snapshot.
+      const fraction = Math.max(0, item.hp / item.max_hp), state = condition(fraction);
+      if (fraction !== entity.health && !receiving.has(key)) entity.hitAt = -Infinity;
+      entity.health = fraction;
+      if (!receiving.has(key) && time >= entity.hitAt) entity.fraction = fraction;
       if (isUnit || item.kind === 'emplacement') {
-        animateModel(entity, item, firing.get(key), state, motion);
+        animateModel(entity, item, firing.get(key), condition(entity.fraction), motion);
       }
       entity.group.position.set(item.x, 0, item.z);
       entity.garrison = item.garrison;
@@ -1876,24 +1884,32 @@ export class BattlefieldRenderer {
       const exit = this.entities.get(`b${building.id}`).exit;
       if (exit) updateExit(exit, !building.construction_remaining, time, reducedMotion);
     }
-    for (const { key, shot } of shots) {
-      const victim = this.entities.get(`${shot.target_is_unit ? 'u' : 'b'}${shot.target_id}`);
-      if (victim) { victim.hitFrom = shot; victim.hitAt = now; }
+    for (const { key, target, shot } of shots) {
+      const victim = this.entities.get(target);
       const source = alive.has(key) && firing.get(key) === shot && this.entities.get(key);
       const muzzles = source && source.group.visible && source.group.children[0].userData.muzzles;
       const muzzle = muzzles ? muzzles[shot.id % muzzles.length] : null;
-      this.combatEffects.fire(shot, muzzle);
+      // Shots are time-stamped within a snapshot. Don't age a newly emitted
+      // round by the whole frame at 4×. Synthetic previews have no timestamp.
+      const delay = shot.time == null ? 0 : THREE.MathUtils.clamp(shot.time - (snapshot.time - dt), 0, dt);
+      const arrival = this.combatEffects.fire(shot, muzzle, victim, delay);
+      // The simulation aggregates damage. The first arrival opens the wounds
+      // for this volley, and later volleys cannot keep postponing it.
+      if (victim && (victim.hitAt <= this.combatEffects.time || arrival < victim.hitAt)) {
+        victim.hitFrom = shot;
+        victim.hitAt = arrival;
+      }
     }
     for (const blast of snapshot.explosions || []) {
       if (blast.id <= (this.lastExplosionId || 0)) continue;
       this.lastExplosionId = blast.id;
       for (const victim of this.entities.values()) {
         const { x, z } = victim.group.position;
-        if (Math.hypot(x - blast.x, z - blast.z) < blast.radius + 4) { victim.hitFrom = blast; victim.hitAt = now; }
+        if (Math.hypot(x - blast.x, z - blast.z) < blast.radius + 4) { victim.hitFrom = blast; victim.hitAt = time; }
       }
       this.combatEffects.explode(blast);
     }
-    for (const [key, entity] of this.entities) if (alive.has(key)) this.showDamage(entity, dt, now);
+    for (const [key, entity] of this.entities) if (alive.has(key)) this.showDamage(entity, dt, time);
     for (const [key, entity] of this.entities) if (!alive.has(key)) {
       if (!restarting && entity.group.visible) this.combatEffects.destroy(entity);
       this.removeEntity(entity);
@@ -1950,10 +1966,12 @@ export class BattlefieldRenderer {
   // Health lost shows on the model itself. New wounds face the last attacker
   // and throw off debris and parts; Damaged vehicles and buildings smoke and
   // spark electrically from their wounds, and Critical ones burn and arc.
-  showDamage(entity, dt, now) {
+  showDamage(entity, dt, time) {
     const { damage } = entity;
     const heavy = !entity.isUnit || VEHICLES.has(entity.kind), visible = entity.group.visible;
-    const opened = damage.update(entity.fraction, now - entity.hitAt < 3000 ? entity.hitFrom : null);
+    const sinceHit = time - entity.hitAt;
+    if (sinceHit >= 0) entity.fraction = entity.health;
+    const opened = damage.update(entity.fraction, sinceHit < 3 ? entity.hitFrom : null);
     const detached = damage.takeDetached();
     if (visible) {
       for (const part of detached) {
@@ -1963,7 +1981,10 @@ export class BattlefieldRenderer {
         }
       }
       if (heavy && opened.length) {
-        this.combatEffects.burst(damage.locate(opened[opened.length - 1], this.point), entity.isUnit ? .32 : .42, false);
+        damage.locate(opened[opened.length - 1], this.point);
+        if (!entity.hitFrom?.kind || sinceHit > dt) {
+          this.combatEffects.burst(this.point, entity.isUnit ? .32 : .42, false);
+        }
         if (!damage.isFacility) this.combatEffects.electricSpark(this.point, entity.isUnit ? .65 : .85);
         else if (damage.circuit) entity.sparkTimer = entity.nextSpark;
       }

@@ -88,6 +88,18 @@ with the match. The browser's reduced motion setting turns off the walking
 cycle, breathing, recoil and suspension bounce while keeping unit positions,
 facing and shot flashes visible.
 
+`web/projectiles.js` draws tapered streaks in one batch and rocket bodies in
+a second. Rocket exhaust hangs in the air as the round moves on. The renderer
+samples the near surface of the target model at launch and carries the contact
+point along with short movements. Metal throws sparks, buildings shed pale
+grit, and infantry hits kick up a small puff. Reduced motion keeps a dim flash
+and the flight path and skips the extra glow, exhaust and impact spray.
+
+Health bars follow the simulation immediately. The first shot to arrive in
+a volley triggers the visible damage on a surviving model. When the target
+dies, incoming shots finish together in the destruction effect. These visual
+timings have no effect on damage, orders or replays.
+
 Run `node --test scripts/test-*.mjs` after a local build. For a visual check,
 start a Deathmatch, switch to **Base**, select **½×** speed and send the
 starting squad. Open [the damage showcase](http://localhost:8000/?showcase=damage)
@@ -265,8 +277,9 @@ a siren, and the controls are switches and struck metal.
 
 - Battlefield sounds are triggered where the effects are drawn
   (`web/combat-effects.js` and `web/renderer.js`): a weapon when it fires, a
-  shell when its projectile lands, and a wreck, collapse or demolition blast
-  with its explosion. `BattlefieldRenderer.hear` pans each one across the view
+  hit when its projectile lands, and a wreck, collapse or demolition blast
+  with its explosion. The contact adds a metallic ring, crumbling masonry or
+  a dull knock to the sound. `BattlefieldRenderer.hear` pans each one across the view
   and marks it as far away once it lies outside it. A far sound is quieter and
   duller, and more of it is echo.
 - Interface sounds are triggered in `web/main.js`: order acknowledgements,
@@ -275,8 +288,9 @@ a siren, and the controls are switches and struck metal.
   are moving, loop underneath for as long as a match runs.
 
 Each sound in the `SOUNDS` table has a level, a minimum gap between two of its
-kind, and a tail length. A sound arriving inside the gap is delayed a little,
-so a volley is heard as ripple fire, or dropped if the wait would be too long.
+kind, and a tail length. A sound arriving inside the gap is delayed a little
+or dropped if the wait would be too long. Reports allow at most 15 ms of
+delay and impacts play immediately or drop so they stay close to the visuals.
 At most 24 battlefield sounds play at once; explosions are exempt. A limiter
 on the output keeps a large battle from clipping.
 

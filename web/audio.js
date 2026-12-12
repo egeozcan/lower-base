@@ -62,6 +62,15 @@ const knock = (audio, out, t, gain = 1) => {
   audio.noise(out, t, { gain: gain * .25, duration: .012, attack: .0005, type: 'bandpass', from: 1400, q: 1.5 });
 };
 
+function contact(audio, out, t, surface) {
+  if (surface === 'metal') {
+    audio.metal(out, t, { gain: .42, duration: .19, base: vary(890, .24) });
+  } else if (surface === 'masonry') {
+    crack(audio, out, t, .6, 750);
+    scatter(audio, out, t, 3, .005, .045, 800, 2800, .38);
+  } else knock(audio, out, t, .6);
+}
+
 // Each sound has a level, a minimum gap between two of its kind, and the
 // length of its tail. A sound arriving inside the gap is held back by up to
 // `hold` seconds (one gap unless given), so a volley is heard as ripple fire;
@@ -69,28 +78,27 @@ const knock = (audio, out, t, gain = 1) => {
 // `drive` how hard it is overdriven.
 const SOUNDS = {
   // ---- Weapons ----
-  rifle: { level: .85, wet: .5, gap: .05, hold: .12, length: .2, make(audio, out, t) {
+  rifle: { level: .85, wet: .5, gap: .05, hold: .015, length: .2, make(audio, out, t) {
     shot(audio, out, t, 3400, 650);
   } },
-  // The command center's own gun: heavier, and fired two rounds at a time.
-  command: { level: .5, wet: .5, gap: .16, hold: .2, length: .3, make(audio, out, t) {
+  // One weightier report for each Command Center flash.
+  command: { level: .5, wet: .5, gap: .16, hold: .015, length: .3, make(audio, out, t) {
     shot(audio, out, t, 2300, 420);
-    shot(audio, out, t + vary(.085), 2300, 420);
   } },
   // Ignition, backblast, and a motor that fades as the rocket leaves.
-  rocket: { level: .5, wet: .5, gap: .07, hold: .25, length: .8, make(audio, out, t) {
+  rocket: { level: .5, wet: .5, gap: .07, hold: .015, length: .8, make(audio, out, t) {
     crack(audio, out, t, .9, 900);
     audio.noise(out, t, { gain: .7, duration: .16, attack: .001, from: 1400, to: 300 });
     audio.noise(out, t + .02, { gain: .6, duration: .7, attack: .05, type: 'bandpass', from: vary(2200, .15), to: 500, q: .9 });
     audio.noise(out, t + .02, { gain: .22, duration: .5, attack: .04, type: 'highpass', from: 3500 });
   } },
-  cannon: { level: .2, wet: .7, drive: 2.5, gap: .07, hold: .3, length: .6, make(audio, out, t) {
+  cannon: { level: .2, wet: .7, drive: 2.5, gap: .07, hold: .015, length: .6, make(audio, out, t) {
     crack(audio, out, t, 1, 800);
     audio.noise(out, t, { gain: 1, duration: .45, attack: .001, from: vary(2600), to: 160 });
     thump(audio, out, t, .9, .5, 44);
   } },
   // Anti-tank gun: a longer report, and the breech ringing after it.
-  gun: { level: .23, wet: .75, drive: 3, gap: .1, hold: .3, length: .8, make(audio, out, t) {
+  gun: { level: .23, wet: .75, drive: 3, gap: .1, hold: .015, length: .8, make(audio, out, t) {
     crack(audio, out, t, 1, 700);
     audio.noise(out, t, { gain: 1, duration: .6, attack: .001, from: vary(2200), to: 130 });
     thump(audio, out, t, 1, .7, 38);
@@ -98,12 +106,16 @@ const SOUNDS = {
   } },
 
   // ---- Hits and destruction ----
-  // A shell or rocket bursting, and the dirt it throws up.
-  impact: { level: .2, wet: .65, drive: 2, gap: .06, hold: .2, length: .6, make(audio, out, t) {
+  // One voice per contact, including its material response.
+  strike: { level: .58, wet: .24, gap: .08, hold: 0, length: .22, make(audio, out, t, { surface }) {
+    contact(audio, out, t, surface);
+  } },
+  impact: { level: .2, wet: .65, drive: 2, gap: .06, hold: 0, length: .65, make(audio, out, t, { surface }) {
     crack(audio, out, t, .9, 1000);
     audio.noise(out, t, { gain: 1, duration: vary(.4, .2), attack: .001, from: vary(2400, .25), to: 150 });
     thump(audio, out, t, .8, .45, 48);
-    scatter(audio, out, t, 5, .08, .45, 1500, 4000, .15);
+    contact(audio, out, t + .025, surface);
+    scatter(audio, out, t, 3, .08, .4, 1500, 4000, .12);
   } },
   // A soldier going down: the body, then his kit.
   fall: { level: 1.2, wet: .2, gap: .06, hold: .2, length: .25, make(audio, out, t) {
@@ -419,7 +431,7 @@ export class GameAudio {
       const wet = ctx.createGain(); wet.gain.value = sound.wet * (options.far ? 1.5 : 1);
       out.connect(wet).connect(this.send);
     }
-    sound.make(this, input, at + .005);
+    sound.make(this, input, at + .005, options);
   }
 
   // A percussive envelope: a fast attack, then a decay to silence.

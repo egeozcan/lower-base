@@ -1,5 +1,6 @@
 import * as THREE from './three.module.js';
-import { TerrainDamage, surfaceY } from './terrain-damage.js';
+import { Projectile, Tracers } from './projectiles.js';
+import { TerrainDamage, surfaceY, paved } from './terrain-damage.js';
 
 // All flames, smoke and sparks share two instanced draws. Fixed budgets keep a
 // simultaneous army wipe from creating an unbounded number of GPU resources.
@@ -161,6 +162,9 @@ export class CombatEffects {
   constructor(scene, compact, foliage, sound = () => {}) {
     this.scene = scene;
     this.sound = sound;
+    this.compact = compact;
+    this.shotLimit = compact ? 80 : 128;
+    this.tracers = new Tracers(scene, this.shotLimit);
     this.ground = new TerrainDamage(scene, compact, foliage);
     this.smoke = particleBatch(scene, compact ? 220 : 440, true);
     this.glow = particleBatch(scene, compact ? 280 : 560, false);
@@ -288,7 +292,13 @@ export class CombatEffects {
       moving: true,
     };
     this.fallenPieces = this.fallenPieces.filter(p => !(p.shape === shape && p.slot === slot));
-    this.fallenPieces.push(piece);
+    if (this.reducedMotion.matches) {
+      piece.x += outX * 1.5;
+      piece.z += outZ * 1.5;
+      piece.y = surfaceY(piece.x, piece.z) + sy * .5;
+      piece.ax = piece.az = 0;
+      piece.moving = false;
+    } else this.fallenPieces.push(piece);
     this.color.setHex(part.color ?? 0x5c625e).lerp(CHAR_DEBRIS, random(.45, .65)).multiplyScalar(random(.75, .92));
     pool.mesh.setColorAt(slot, this.color);
     pool.mesh.instanceColor.needsUpdate = true;
@@ -298,6 +308,7 @@ export class CombatEffects {
     this.transform.updateMatrix();
     pool.mesh.setMatrixAt(slot, this.transform.matrix);
     pool.mesh.instanceMatrix.needsUpdate = true;
+    if (!piece.moving) return piece;
     for (let i = 0; i < 3; i++) {
       this.emit('spark', origin, {
         size: random(.08, .14),
@@ -312,6 +323,7 @@ export class CombatEffects {
     return piece;
   }
   electricSpark(position, scale = 1, contact = null) {
+    if (this.reducedMotion.matches) return;
     this.emit('flash', position, { size: .48 * scale, life: .055, vy: 0, color: 0x38d8ff });
     this.emit('flash', position, { size: .22 * scale, life: .04, vy: 0, color: 0xebfcff });
     const count = (contact ? 4 : 10) + Math.floor(Math.random() * 5);
@@ -386,7 +398,12 @@ export class CombatEffects {
   }
   emit(type, position, options = {}) {
     const batch = type === 'smoke' || type === 'dust' ? this.smoke : this.glow;
-    if (batch.particles.length >= batch.capacity) return;
+    if (batch.particles.length >= batch.capacity) {
+      // Keep release and contact legible even amid a burning base.
+      if (!options.priority) return;
+      const slot = batch.particles.findIndex(p => !p.priority);
+      batch.particles.splice(Math.max(0, slot), 1);
+    }
     batch.particles.push({ type, x: position.x, y: position.y, z: position.z,
       vx: random(-.5, .5), vy: 1, vz: random(-.5, .5), age: 0,
       life: 1, size: 1, stretch: 1, color: 0xff8b24, ...options });
@@ -408,7 +425,7 @@ export class CombatEffects {
   }
   burst(position, scale, explosive = true) {
     if (explosive) {
-      this.emit('flash', position, { size: scale * 4, life: .16, vy: 0, color: 0xffe6ac });
+      this.emit('flash', position, { size: scale * 4, life: .16, vy: 0, color: 0xffe6ac, fresh: true, priority: true });
       for (let i = 0; i < 10; i++) {
         this.emit('flame', position, { size: random(.7, 1.5) * scale, life: random(.35, .65),
           vx: random(-3, 3) * scale, vy: random(1, 4) * scale, vz: random(-3, 3) * scale });
@@ -435,51 +452,100 @@ export class CombatEffects {
       if (explosive) this.smokePuff(position, scale * random(1, 2));
     }
   }
-  fire(shot, muzzle = null) {
-    const heavy = shot.kind !== 'soldier';
-    const start = new THREE.Vector3(shot.x, shot.source_y, shot.z);
-    const end = new THREE.Vector3(shot.target_x, shot.target_y, shot.target_z);
-    const direction = end.clone().sub(start).normalize();
-    if (muzzle) {
-      muzzle.getWorldPosition(start);
-    } else {
-      // Command Center and shots whose source disappeared in this snapshot.
-      const offset = Math.min(shot.kind === 'tank' ? 3.1 : 1.15, start.distanceTo(end) * .45);
-      start.addScaledVector(direction, offset);
+  // The colored light on the ground uses the same additive draw as the
+  // flash. No extra light sources or shader changes as volleys come and go.
+  flash(point, size, life, color, spill) {
+    const reduced = this.reducedMotion.matches;
+    const fixed = { vx: 0, vy: 0, vz: 0, fresh: true };
+    this.emit('flash', point, { ...fixed, size: size * (reduced ? .72 : 1), life,
+      color: 0xffefc2, priority: true, opacity: reduced ? .55 : 1 });
+    if (reduced) return;
+    this.emit('halo', point, { ...fixed, size: size * 1.65, life: life * 1.4, color, opacity: .46 });
+    if (spill) {
+      const { x, z } = point;
+      this.emit('spill', { x, y: surfaceY(x, z) + .05, z }, {
+        ...fixed, size: size * 2.8, life: life * 1.5, color, opacity: .38 });
     }
-    this.emit('flash', start, { size: heavy ? 2 : .95, stretch: .8, life: heavy ? .11 : .07,
-      vx: 0, vy: 0, vz: 0, color: 0xffe9ad, fresh: true });
-    if (heavy) this.smokePuff(start, .55);
-    if (muzzle && !this.reducedMotion.matches) {
-      this.emit('smoke', start, { size: heavy ? .8 : .32, life: heavy ? .68 : .34,
-        vx: direction.x * 2, vy: .6, vz: direction.z * 2, color: 0xcac7b7 });
+  }
+
+  fire(shot, muzzle = null, victim = null, delay = 0) {
+    // At saturation leave existing flights intact. An omitted shot can't
+    // hold up the victim's damage or outlive the fixed tracer buffer.
+    if (this.projectiles.length >= this.shotLimit) return this.time;
+    const p = new Projectile(shot, muzzle, victim, this.time + delay);
+    this.projectiles.push(p);
+    const { start, direction, profile } = p;
+    const size = profile.flash, heavy = !!profile.scar;
+    this.sound(p.sound, start.x, start.z);
+    this.flash(start, size, heavy ? .09 : .055, profile.color, heavy);
+    if (!this.reducedMotion.matches) {
+      const jet = start.clone().addScaledVector(direction, size * .36);
+      this.emit('jet', jet, { size: size * .56, stretch: 2.5, life: heavy ? .07 : .045,
+        vx: 0, vy: 0, vz: 0, axis: direction, color: profile.color, fresh: true });
+      if (heavy && !p.rocket) {
+        // A low fan lifts dust on either side of the flash.
+        for (const sign of [-1, 1]) {
+          const side = sign * random(2.5, 4);
+          const { x, z } = start;
+          this.emit('dust', { x, y: surfaceY(x, z) + .18, z }, {
+            size, life: random(.4, .65), opacity: .68, color: paved(x, z) ? 0xaaa79e : 0xb7a078,
+            vx: direction.x - direction.z * side, vz: direction.z + direction.x * side,
+            vy: .42, fresh: true });
+        }
+      }
+      // Gas rolls out and up. A rocket leaves a wider cloud behind the pose.
+      for (let i = 0; i < (heavy ? 4 : 1); i++) {
+        const speed = p.rocket ? random(-3, -.5) : random(1.2, 3.8);
+        const side = random(-1, 1) * size;
+        this.emit('smoke', start, { size: size * random(.48, .82), life: heavy ? random(.48, .94) : .32,
+          vx: direction.x * speed - direction.z * side, vz: direction.z * speed + direction.x * side,
+          vy: random(.4, 1.1), color: i % 2 ? 0x978e7e : 0xd5ccba, fresh: true });
+      }
     }
-    const weapon = shot.source_is_unit ? { soldier: 'rifle', rocket: 'rocket', tank: 'cannon' }[shot.kind]
-      : heavy ? 'gun' : 'command';
-    this.sound(weapon, shot.x, shot.z);
-    const geometry = new THREE.BufferGeometry().setFromPoints([start, start]);
-    const material = new THREE.LineBasicMaterial({ color: heavy ? 0xffb448 : 0xffe5a1,
-      transparent: true, opacity: 1, depthWrite: false, toneMapped: false });
-    const mesh = new THREE.Line(geometry, material); this.scene.add(mesh);
-    // A very close target can be inside the model's silhouette. Keep the
-    // anchored flash and timed impact, but never draw a trail back toward it.
-    mesh.visible = (end.x - start.x) * direction.x + (end.z - start.z) * direction.z > 0;
-    if (this.projectiles.length >= 128) this.removeProjectile(this.projectiles.shift());
-    // Explosive rounds scar the ground under a unit they hit. Against a
-    // building, only the occasional round that falls short does.
-    let scar = null;
-    if (heavy && shot.target_is_unit) {
-      scar = { x: end.x + random(-.55, .55), z: end.z + random(-.55, .55), dx: direction.x, dz: direction.z };
-    } else if (heavy && Math.random() < .35) {
-      const short = random(4.5, 6.5);
-      scar = { x: end.x - direction.x * short + random(-1.5, 1.5), z: end.z - direction.z * short + random(-1.5, 1.5), dx: direction.x, dz: direction.z };
+    return p.arrival;
+  }
+
+  impact({ end, normal, direction, profile, surface, scar, fromUnit }) {
+    const { weight, color } = profile;
+    const heavy = !!profile.scar, metal = surface === 'metal', soft = surface === 'soft';
+    this.sound(heavy ? 'impact' : 'strike', end.x, end.z, { size: weight, surface });
+    this.flash(end, (heavy ? 2.6 : 3.2) * weight, heavy ? .12 : .055, color, heavy);
+    if (scar) this.ground.scorch(scar.x, scar.z, profile.scar, fromUnit ? .4 : .52,
+      { dx: direction.x, dz: direction.z, heat: .85, passive: this.reducedMotion.matches });
+    if (this.reducedMotion.matches) return;
+    if (heavy) this.shake = Math.max(this.shake, .065 * weight);
+
+    // Scatter back from the struck face. Metal throws long cooling sparks,
+    // masonry a pale gritty plume, cloth just a few short flecks.
+    const count = (metal ? 13 : soft ? 3 : 7) * weight;
+    for (let i = 0; i < count; i++) {
+      const outward = random(2, 7) * Math.sqrt(weight), side = random(-4, 4);
+      this.emit(metal ? 'spark' : 'dust', end, {
+        vx: normal.x * outward - normal.z * side, vz: normal.z * outward + normal.x * side,
+        vy: random(.5, 5) + Math.max(0, normal.y) * outward,
+        gravity: 16, bounces: metal ? 1 : 0, fresh: true,
+        size: random(.10, .22), stretch: metal ? random(2.2, 4.5) : 1,
+        life: random(.26, .62), color: metal ? 0xffda73 : soft ? 0x857960 : 0xcac1ab,
+      });
     }
-    // Guns fire the heaviest shell, then tanks, then rocket troopers.
-    if (scar) scar.radius = !shot.source_is_unit ? 1.7 : shot.kind === 'tank' ? 1.1 : .85;
-    this.projectiles.push({ mesh, start, end, age: 0, trail: 0, kind: shot.kind, scar,
-      fromUnit: shot.source_is_unit,
-      loudness: !shot.source_is_unit ? 1.3 : shot.kind === 'tank' ? 1 : .8,
-      duration: heavy ? Math.max(.1, start.distanceTo(end) / (shot.kind === 'tank' ? 65 : 36)) : .085 });
+    for (let i = 0; i < (heavy ? 5 : 1); i++) {
+      const vx = normal.x * 2 + random(-1.6, 1.6), vz = normal.z * 2 + random(-1.6, 1.6);
+      if (heavy) this.emit('flame', end, { size: random(.85, 1.65) * weight, life: random(.2, .4),
+        vx, vz, vy: random(.8, 3), color: 0xffae38, fresh: true });
+      this.emit('smoke', end, { size: (heavy ? weight : .62) * random(1, 1.7), vx, vz,
+        vy: random(.6, 2.4), life: heavy ? random(.7, 1.4) : .42,
+        color: surface === 'masonry' ? 0xbeb39f : heavy ? 0x514f48 : 0x948c7b, fresh: true });
+    }
+    if (heavy) {
+      const { x, z } = end;
+      const dust = paved(x, z) ? 0x989690 : 0xb8a17c;
+      for (let i = 0; i < 6; i++) {
+        const angle = i * Math.PI / 3 + random(-.24, .24);
+        this.emit('dust', { x, y: surfaceY(x, z) + .18, z }, { size: 1.3 * weight,
+          life: random(.48, .85), vx: Math.cos(angle) * 3 * weight, vz: Math.sin(angle) * 3 * weight,
+          vy: .42, color: dust, fresh: true });
+      }
+    }
   }
   explode(blast) {
     const origin = { x: blast.x, y: 1.2, z: blast.z };
@@ -517,6 +583,7 @@ export class CombatEffects {
     this.scene.remove(wave.mesh); wave.mesh.geometry.dispose(); wave.mesh.material.dispose();
   }
   destroy(entity) {
+    entity.destroyed = true;
     const vehicle = ['tank', 'collector', 'demolition'].includes(entity.kind);
     const heavy = vehicle || !entity.isUnit;
     const scale = !entity.isUnit ? 2.5 : vehicle ? 1.25 : .45;
@@ -602,10 +669,6 @@ export class CombatEffects {
       duration: heavy ? 10 : 3, heavy, vehicle, scale, position,
       height: model.scale.y, rotation: model.rotation.clone() });
   }
-  removeProjectile(projectile) {
-    this.scene.remove(projectile.mesh);
-    projectile.mesh.geometry.dispose(); projectile.mesh.material.dispose();
-  }
   removeRemains(remains) {
     this.scene.remove(remains.wreck, remains.debris);
     remains.wreck.traverse(object => {
@@ -653,28 +716,11 @@ export class CombatEffects {
       wave.mesh.material.opacity = .8 * (1 - t);
       return true;
     });
-    this.projectiles = this.projectiles.filter(p => {
-      p.age += dt;
-      const t = clamp(p.age / p.duration);
-      const head = p.start.clone().lerp(p.end, t);
-      const tail = p.start.clone().lerp(p.end, Math.max(0, t - (p.kind === 'soldier' ? .65 : .15)));
-      const points = p.mesh.geometry.attributes.position;
-      points.setXYZ(0, tail.x, tail.y, tail.z); points.setXYZ(1, head.x, head.y, head.z);
-      points.needsUpdate = true; p.mesh.geometry.computeBoundingSphere();
-      p.trail += dt;
-      if (p.mesh.visible && p.kind !== 'soldier' && p.trail >= .025) {
-        p.trail = 0;
-        this.emit('flash', head, { size: .5, life: .08, vy: 0, color: 0xffdc85 });
-        if (p.kind === 'rocket') this.smokePuff(head, .4);
-      }
-      if (t < 1) return true;
-      this.burst(p.end, p.kind === 'soldier' ? .18 : .55, p.kind !== 'soldier');
-      if (p.kind !== 'soldier') this.sound('impact', p.end.x, p.end.z, { size: p.loudness });
-      if (p.scar) {
-        this.ground.scorch(p.scar.x, p.scar.z, p.scar.radius, !p.fromUnit ? .52 : .4, { dx: p.scar.dx, dz: p.scar.dz, heat: .85 });
-      }
-      this.removeProjectile(p); return false;
-    });
+    // A redraw at the same game time keeps even a terminal streak intact.
+    if (dt > 0) {
+      this.tracers.clear();
+      this.projectiles = this.projectiles.filter(p => p.advance(this));
+    }
     this.remains = this.remains.filter(r => {
       r.age += dt;
       if (r.age >= r.duration) { this.removeRemains(r); return false; }
@@ -754,8 +800,8 @@ export class CombatEffects {
     for (const batch of [this.smoke, this.glow]) {
       batch.particles = batch.particles.filter(p => {
         // Always draw the first muzzle flash, even on a long 4× frame.
-        if (p.fresh) p.fresh = false;
-        else p.age += dt;
+        if (p.fresh) { p.fresh = false; return true; }
+        p.age += dt;
         if (p.age >= p.life) return false;
         p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
         p.vy -= (p.gravity || 0) * dt;
@@ -780,22 +826,25 @@ export class CombatEffects {
         const size = p.size * (smoke ? .65 + t * 1.8 : p.type === 'flame' ? 1 - t * .65 : 1);
         this.transform.position.set(p.x, p.y, p.z);
         this.transform.quaternion.copy(camera.quaternion);
-        if (p.type === 'electric') {
+        if (p.type === 'spill') this.transform.rotation.set(-Math.PI / 2, 0, 0);
+        if (p.axis || p.type === 'electric' || (p.type === 'spark' && p.stretch > 1)) {
           const e = camera.matrixWorldInverse.elements;
-          const sx = e[0] * p.vx + e[4] * p.vy + e[8] * p.vz;
-          const sy = e[1] * p.vx + e[5] * p.vy + e[9] * p.vz;
+          const x = p.axis?.x ?? p.vx, y = p.axis?.y ?? p.vy, z = p.axis?.z ?? p.vz;
+          const sx = e[0] * x + e[4] * y + e[8] * z;
+          const sy = e[1] * x + e[5] * y + e[9] * z;
           this.transform.rotateZ(sx * sx + sy * sy > .04 ? Math.atan2(sy, sx) - Math.PI / 2 : (p.angle ?? 0));
         }
         this.transform.scale.set(size, size * p.stretch, 1);
         this.transform.updateMatrix(); batch.mesh.setMatrixAt(i, this.transform.matrix);
         this.color.setHex(p.color);
         if (p.type === 'flame') this.color.lerp(this.coolFlame, t).multiplyScalar(2);
+        else if (p.type === 'spark' && p.stretch > 1) this.color.lerp(this.coolFlame, t);
         else if (p.type === 'electric') this.color.multiplyScalar(2.4);
         batch.mesh.setColorAt(i, this.color);
-        const alpha = smoke ? Math.min(1, t * 8) * (1 - t) * .55
+        const alpha = smoke ? Math.min(1, t * (p.axis ? 24 : 8)) * (1 - t) * .55
           : p.type === 'electric' ? (1 - t) * (.55 + .45 * Math.abs(Math.sin(p.age * 85 + i * 5)))
           : (1 - t) * .9;
-        batch.alpha.setX(i, alpha);
+        batch.alpha.setX(i, alpha * (p.opacity ?? 1));
       });
       batch.mesh.count = batch.particles.length;
       batch.mesh.instanceMatrix.needsUpdate = true;
@@ -808,7 +857,7 @@ export class CombatEffects {
     this.shockwaves = [];
     for (const arc of this.arcs) this.removeArc(arc);
     this.arcs = [];
-    for (const p of this.projectiles) this.removeProjectile(p);
+    this.tracers.clear();
     for (const r of this.remains) this.removeRemains(r);
     this.projectiles = []; this.remains = []; this.shake = 0; this.demolitionShake = 0;
     for (const piece of this.sections) this.removeSection(piece);
@@ -822,6 +871,7 @@ export class CombatEffects {
   }
   dispose() {
     this.clear();
+    this.tracers.dispose();
     this.ground.dispose();
     for (const pool of Object.values(this.fallenBatches)) {
       this.scene.remove(pool.mesh); pool.mesh.dispose(); pool.mesh.geometry.dispose();
