@@ -61,8 +61,8 @@ const { surfaceY } = await import('../web/terrain-damage.js');
 function makeDamageMaterials() {
   const sootCache = new Map();
   return {
-    soot: material => {
-      if (!sootCache.has(material)) sootCache.set(material, sootVariant(material));
+    soot: (material, structure) => {
+      if (!sootCache.has(material)) sootCache.set(material, sootVariant(material, structure));
       return sootCache.get(material);
     },
     rubble: new THREE.MeshStandardMaterial({ color: 0xffffff }),
@@ -551,4 +551,247 @@ test('ore stays embedded below knee height as it depletes and releases its insta
   advance(.1);
   assert.equal(renderer.oreFields.size, 0);
   assert.ok(disposed);
+});
+
+test('both bases lose real assemblies facing the hit, with exposed contacts at half health', () => {
+  for (const team of ['player', 'enemy']) for (const kind of ['command', 'refinery', 'barracks', 'factory']) {
+    const model = buildingMesh({ kind, team });
+    model.position.set(13, 0, -8);
+    const parts = model.userData.breakable;
+    assert.ok(parts.length >= 8 && new Set(parts.map(p => p.id)).size === parts.length);
+    assert.ok(parts.every(p => p.spans.length && p.parent === model.children[0]));
+    assert.ok(model.children[0].children.length <= 12, 'structural draws are batched by finish');
+    const damage = new ModelDamage(model, 'structure', makeDamageMaterials(), { kind });
+    const from = { x: 2, z: -8 };
+    assert.deepEqual(damage.update(1, from), []);
+    assert.equal(damage.parts, null);
+    damage.update(.96, from);
+    const [first] = damage.takeDetached();
+    assert.ok(first.origin.x < model.position.x, team + ' ' + kind);
+    assert.ok(parts.some(p => p.state === 1), 'the impact buckles a neighboring assembly');
+    assert.equal(damage.circuit, null);
+    assert.ok(damage.halfZ < 3.5, 'extended lane markings do not change rubble bounds');
+    const wound = damage.update(.8, { x: 24, z: -8 })[0];
+    const [other] = damage.takeDetached();
+    assert.ok(other.origin.x > model.position.x);
+    assert.equal(other.geometry.attributes.position.count, wound.assembly.spans.reduce((n, span) => n + span.count, 0));
+    damage.update(.51, from);
+    assert.equal(damage.circuit, null);
+    damage.update(.5, from);
+    const { circuit } = damage;
+    assert.equal(circuit.state, 2);
+    const vertices = new THREE.Vector3();
+    for (const terminal of circuit.terminals) {
+      // The cylinder cap center deforms with the roof. Arc endpoints must
+      // actually be on those caps, not at their old rest coordinates.
+      assert.ok(damage.parts.some(({ mesh }) => {
+        const { position } = mesh.geometry.attributes;
+        for (let i = 0; i < position.count; i++) {
+          if (vertices.fromBufferAttribute(position, i).distanceTo(terminal) < 1e-4) return true;
+        }
+      }));
+    }
+    damage.update(.25, from);
+    assert.equal(parts.filter(p => p.state === 2).length, 6);
+    assert.equal(damage.rubble.count, 18);
+    assert.equal(damage.takeDetached().length, 4);
+    assert.equal(damage.update(.24, from).length, 0);
+    assert.equal(damage.takeDetached().length, 0);
+    for (const { mesh } of damage.parts) {
+      const { position, normal } = mesh.geometry.attributes;
+      assert.ok(position.array.every(Number.isFinite) && normal.array.every(Number.isFinite));
+    }
+  }
+});
+
+function facility(id, kind, team = 'player') {
+  return { id, kind, team, hp: 100, max_hp: 100, x: kind === 'barracks' ? -10 : 10,
+    z: (kind === 'refinery' ? 50 : 43) * (team === 'player' ? 1 : -1),
+    construction_time: 0, construction_remaining: 0 };
+}
+
+test('exit lights follow visible production and releases, including paused redraws and rewind', t => {
+  const { renderer, snapshot, advance, effects } = motionScene(t, 'soldier');
+  const barracks = facility(2, 'barracks'), factory = facility(3, 'factory', 'enemy');
+  const refinery = facility(4, 'refinery', 'enemy');
+  snapshot.buildings.push(barracks, factory, refinery);
+  renderer.reset();
+  factory.construction_time = 25; factory.construction_remaining = 5;
+  advance(0);
+  const exit = id => renderer.entities.get('b' + id).group.children[0].userData.exit;
+  const foot = exit(2), vehicle = exit(3);
+  assert.ok(!foot.lights.visible && !vehicle.lights.visible, 'no departure on the first frame');
+  assert.ok(!vehicle.lane.visible && foot.lane.visible);
+  assert.ok(foot.lane.position.z < 0 && vehicle.lane.position.z > 0);
+  factory.construction_remaining = 0;
+  snapshot.units.push({ ...snapshot.units[0], id: 5, team: 'enemy', kind: 'collector', x: 6.5, z: -50, state: 'harvest' });
+  const soldier = { ...snapshot.units[0], id: 6, state: 'garrison', garrison: 2 };
+  snapshot.units.push(soldier);
+  advance(.1);
+  assert.ok(vehicle.lane.visible && !vehicle.lights.visible && !foot.lights.visible);
+  soldier.state = 'gather'; soldier.garrison = null;
+  advance(0);
+  assert.ok(foot.lights.visible && !vehicle.lights.visible);
+  assert.equal(foot.lights.count, 2);
+  advance(.26);
+  assert.equal(foot.lights.count, 4);
+  advance(0);
+  assert.equal(foot.lights.count, 4);
+  effects.reducedMotion.matches = true;
+  snapshot.units.push({ ...snapshot.units[0], id: 7, team: 'enemy', kind: 'tank' });
+  advance(.1);
+  assert.ok(vehicle.lights.visible && vehicle.lights.count === 6);
+  for (let i = 0; i < 5; i++) advance(.3);
+  assert.ok(!foot.lights.visible && !vehicle.lights.visible);
+  advance(-snapshot.time);
+  assert.ok(!exit(2).lights.visible && !exit(3).lights.visible);
+});
+
+test('building arcs connect the posts, large sections settle and reset frees the geometry', t => {
+  const { renderer, snapshot, advance, effects } = motionScene(t, 'soldier');
+  const factory = facility(2, 'factory');
+  snapshot.buildings.push(factory);
+  factory.hp = 25;
+  advance(.4);
+  const { damage } = renderer.entities.get('b2');
+  assert.equal(effects.sections.length, 6);
+  assert.equal(effects.arcs.length, 1, 'a long frame still shows a new short circuit');
+  const start = new THREE.Vector3(), end = new THREE.Vector3();
+  damage.locateCircuit(start, end);
+  const ribbon = effects.arcs[0].group.children[1].geometry.attributes.position;
+  const midpoint = (a, b) => new THREE.Vector3().fromBufferAttribute(ribbon, a)
+    .lerp(new THREE.Vector3().fromBufferAttribute(ribbon, b), .5);
+  assert.ok(start.distanceTo(midpoint(0, 1)) < .001);
+  // A ribbon segment has two perpendicular quads, each made of two triangles.
+  const finalSegment = 5 * 12;
+  assert.ok(end.distanceTo(midpoint(finalSegment + 2, finalSegment + 4)) < .001);
+  const first = effects.sections[0];
+  const pos = first.mesh.position.clone();
+  advance(0);
+  assert.ok(first.mesh.position.equals(pos));
+  for (let i = 0; i < 50; i++) advance(.05);
+  for (const part of effects.sections) {
+    assert.equal(part.moving, false);
+    const floor = new THREE.Box3().setFromObject(part.mesh, true).min.y;
+    assert.ok(Math.abs(floor - surfaceY(part.x, part.z)) < .001);
+  }
+  let disposed = 0;
+  first.mesh.geometry.addEventListener('dispose', () => disposed++);
+  renderer.reset();
+  assert.equal(disposed, 1);
+  assert.equal(effects.sections.length, 0);
+  assert.equal(effects.arcs.length, 0);
+});
+
+test('lethal hits shed parts even on unfinished buildings and rebuilds start clean', t => {
+  const { renderer, snapshot, effects, advance } = motionScene(t, 'soldier');
+  const building = facility(3, 'barracks');
+  building.construction_time = 15; building.construction_remaining = 12;
+  snapshot.buildings.push(building);
+  advance(.1);
+  effects.reducedMotion.matches = true;
+  const original = renderer.entities.get('b3').group.children[0];
+  const height = original.scale.y;
+  snapshot.buildings.length = 0;
+  advance(.1);
+  assert.ok(original.scale.y < height);
+  const [wreck] = effects.remains;
+  let released = false;
+  wreck.shell.addEventListener('dispose', () => { released = true; });
+  assert.ok(wreck.folding.length > 0);
+  for (const mesh of wreck.folding) {
+    assert.ok(mesh.morphTargetInfluences[0] > 0 && mesh.morphTargetInfluences[0] < 1);
+    assert.ok(mesh.geometry.morphAttributes.position[0].array.every(Number.isFinite));
+    assert.ok(mesh.geometry.attributes.color.array.every(Number.isFinite));
+  }
+  assert.equal(effects.sections.length, 2);
+  assert.equal(effects.fallenPieces.length, 0);
+  assert.equal(original.userData.exit.lights.parent, null);
+  const rebuilt = facility(4, 'barracks');
+  snapshot.buildings.push(rebuilt);
+  advance(.1);
+  assert.equal(renderer.entities.get('b4').damage.parts, null);
+  rebuilt.hp = 20;
+  advance(.1);
+  assert.equal(effects.arcs.length, 0, 'reduced motion suppresses electrical flashes');
+  assert.equal(effects.fallenPieces.length, 0);
+  for (let i = 0; i < 26; i++) advance(.4);
+  assert.equal(effects.remains.length, 0);
+  assert.ok(released);
+});
+
+test('sustained fire from each flank opens all six breaches on that side', () => {
+  for (const kind of ['command', 'refinery', 'barracks', 'factory']) {
+    for (const [x, z] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-10, -5], [-8, -10]]) {
+      const model = buildingMesh({ kind, team: 'player' });
+      const damage = new ModelDamage(model, 'structure', makeDamageMaterials());
+      damage.update(.2, { x, z });
+      const parts = damage.takeDetached();
+      assert.equal(parts.length, 6);
+      for (const part of parts) {
+        assert.ok(x * part.origin.x + z * part.origin.z > 0, kind + ' lost ' + part.id);
+      }
+    }
+  }
+});
+
+test('both exit light strips clear the roof in the gameplay camera', () => {
+  const away = makeCamera().getWorldDirection(new THREE.Vector3()).negate();
+  for (const team of ['player', 'enemy']) for (const kind of ['factory', 'barracks']) {
+    const model = buildingMesh({ team, kind });
+    model.updateMatrixWorld();
+    const { lights } = model.userData.exit;
+    const matrix = new THREE.Matrix4();
+    for (let i = 0; i < 6; i++) {
+      lights.getMatrixAt(i, matrix);
+      const lamp = new THREE.Vector3().setFromMatrixPosition(matrix);
+      const ray = new THREE.Raycaster(lamp.clone().addScaledVector(away, 20), away.clone().negate(), 0, 20);
+      assert.equal(ray.intersectObject(model.children[0], true).length, 0, team + ' ' + kind + ' lamp ' + i);
+    }
+  }
+});
+
+test('a long frame does not extend the flight or range of heavy debris', t => {
+  const { effects } = motionScene(t, 'soldier');
+  const camera = makeCamera();
+  const landing = dt => {
+    const piece = effects.dropSection({
+      geometry: new THREE.BoxGeometry(.8, 2.3, .24),
+      origin: new THREE.Vector3(2, 3, 44), outX: 1, outZ: 0,
+    });
+    piece.vx = 4.2; piece.vy = 3.2;
+    for (let i = 0; i < Math.round(2.4 / dt); i++) effects.update(dt, camera);
+    assert.equal(piece.moving, false);
+    return piece.mesh.position;
+  };
+  assert.ok(landing(.4).distanceTo(landing(1 / 60)) < .01);
+});
+
+test('the final collapse follows the hit even after every panel on that flank is gone', () => {
+  for (const team of ['player', 'enemy']) {
+    const model = buildingMesh({ team, kind: 'command' });
+    model.position.set(-20, 0, 40);
+    const damage = new ModelDamage(model, 'structure', makeDamageMaterials());
+    const from = { x: -9, z: 40 };
+    damage.update(.2, from);
+    const original = damage.parts.map(({ mesh }) => mesh.geometry);
+    let released = 0;
+    for (const geometry of original) geometry.addEventListener('dispose', () => released++);
+    damage.collapse(from);
+    assert.equal(released, original.length);
+    let near = 0, far = 0, n = 0, m = 0;
+    for (const { mesh } of damage.parts) {
+      assert.ok(!original.includes(mesh.geometry));
+      const { position } = mesh.geometry.attributes;
+      const [fold] = mesh.geometry.morphAttributes.position;
+      for (let i = 0; i < position.count; i++) {
+        const x = position.getX(i) * (team === 'player' ? 1 : -1);
+        const y = position.getY(i);
+        if (y < 1 || Math.abs(x) < 1.5) continue;
+        if (x > 0) { near -= fold.getY(i) / y; n++; }
+        else { far -= fold.getY(i) / y; m++; }
+      }
+    }
+    assert.ok(near / n > far / m, team);
+  }
 });

@@ -1,5 +1,6 @@
 import * as THREE from './three.module.js';
 import { animateModel, motionState } from './unit-motion.js';
+import { buildFacility, paintInsignia, paintExit, addExit, dispatchSource, updateExit } from './facilities.js';
 import { CombatEffects } from './combat-effects.js';
 import { ProductionQueues } from './production-queues.js';
 import { CollectorCargo, POUR_START } from './collector-cargo.js';
@@ -24,9 +25,10 @@ function mat(color, emissive = 0, intensity = 0, roughness = 0.88, metalness = 0
   return mats.get(key);
 }
 // Damaged models swap each material for one shared variant that shows soot.
-function sooted(material) {
-  if (!mats.has(material)) mats.set(material, sootVariant(material));
-  return mats.get(material);
+function sooted(material, isFacility) {
+  const key = isFacility ? 'facility-' + material.uuid : material;
+  if (!mats.has(key)) mats.set(key, sootVariant(material, isFacility));
+  return mats.get(key);
 }
 function scaleBoxUVs(geometry, w, h, d, uvScale) {
   const pos = geometry.attributes.position.array;
@@ -163,7 +165,14 @@ function finishMaps(kind) {
   if (finishes.has(kind)) return finishes.get(kind);
   const tile = { wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping };
   let maps;
-  if (kind === 'armor') {
+  if (kind.startsWith('roof-') || kind.startsWith('exit-')) {
+    const [surface, role, team] = kind.split('-');
+    maps = { ...finishMaps(surface === 'roof' ? 'trim' : 'concrete'), map: paintedTexture(256, 256, ctx => {
+      if (surface === 'roof') paintInsignia(ctx, role, '#' + C[team].toString(16));
+      else paintExit(ctx, role === 'factory');
+      speckle(ctx, 256, 256, 5800, seeded(48), 'rgba(245,239,210,.16)', 'rgba(39,44,41,.25)', 2);
+    }) };
+  } else if (kind === 'armor') {
     maps = layeredMaps(512, 512, ({ c, b, r }, w, h) => {
       const random = seeded(401);
       c.fillStyle = '#efefef'; c.fillRect(0, 0, w, h);
@@ -1007,8 +1016,11 @@ function createBreakableTracker() {
   };
   const attach = (id, mesh, meta = {}) => {
     const entry = part(id, () => {}, meta);
-    mesh.userData.part = entry;
-    if (mesh.material?.color) entry.color = mesh.material.color.getHex();
+    for (const piece of Array.isArray(mesh) ? mesh : [mesh]) {
+      piece.userData.part = entry;
+      if (entry.color === null) entry.color = piece.material.color.getHex();
+    }
+    if (meta.contacts) entry.contacts = meta.contacts;
     return entry;
   };
   const mergeGroup = (source, parent, uvScale = .48) => {
@@ -1151,124 +1163,19 @@ export function buildingMesh(b) {
     tracker.attach('strut-l', box(body, .24, 1.15, .36, -1.32, .88, -.65, edge, .25), { shape: 'rod' });
     tracker.attach('strut-r', box(body, .24, 1.15, .36, 1.32, .88, .65, edge, -.25), { shape: 'rod' });
     tracker.attach('motor-box', box(body, .95, .62, .56, -localFlank * .65, .72, 1.48, edge));
-  } else if (b.kind === 'command') {
-    // A stepped headquarters with a raised reactor and communications crown.
-    box(body, 7.3, .52, 6.6, 0, .28, 0, dark);
-    box(body, 6.8, .35, 6.1, 0, .67, 0, edge);
-    box(body, 6.2, 1.9, 5.5, 0, 1.72, 0, armor);
-    box(body, 6.45, .24, 5.75, 0, 2.78, 0, shadow);
-    for (const x of [-2.7, 2.7]) {
-      box(body, .7, 2.15, 4.95, x, 1.68, 0, shadow);
-      box(body, .38, .24, 4.5, x, 2.87, 0, glow);
-      for (const z of [-1.8, 0, 1.8]) box(body, .75, .35, .65, x, .95, z, steel);
+    for (const z of [-.78, -.26, .26, .78]) {
+      cylinder(body, .072, .072, .7, localFlank * 1.67, .39, z, steel).rotation.z = Math.PI / 2;
     }
-    // Forward blast door, lit windows, and flanking armored fins.
-    box(body, 2.35, 1.3, .18, 0, 1.3, -2.79, dark);
-    for (const x of [-.75, 0, .75]) box(body, .13, 1.15, .08, x, 1.3, -2.91, steel);
-    box(body, 1.95, .16, .12, 0, 2.13, -2.92, glow);
-    for (const x of [-2, 2]) {
-      box(body, .85, .45, .12, x, 1.85, -2.81, glow);
-      box(body, .22, 1.15, .35, x, 1.15, -2.9, edge);
-    }
-    box(body, 4.25, .35, 3.95, 0, 3.04, .1, edge);
-    box(body, 2.8, 1.1, 2.5, 0, 3.7, .3, armor);
-    box(body, 3.1, .22, 2.8, 0, 4.35, .3, glow);
-    cylinder(body, .14, .22, 1.1, 0, 4.9, .3, steel);
-    const dish = new THREE.Mesh(new THREE.SphereGeometry(1.2, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), steel);
-    dish.rotation.x = -.7; dish.position.set(0, 5.5, .3); dish.castShadow = true; body.add(dish);
-    cylinder(body, .045, .045, 2.3, 2, 3.9, 1.7, dark);
-    box(body, .85, .5, .06, 2.4, 4.7, 1.7, glow);
-    // Service rails and inset windows under the command roof.
-    for (const side of [-1, 1]) {
-      box(body, 2.84, .37, .1, 0, 3.76, .3 + side * 1.26, dark);
-      for (let x = -1; x <= 1; x += .5) box(body, .38, .2, .11, x, 3.8, .3 + side * 1.27, steel);
-      for (const x of [-2.7, 2.7]) {
-        box(body, .55, .28, .58, x, 3, side * 2.18, steel);
-        box(body, .38, .09, .42, x, 3.18, side * 2.18, edge);
-      }
-    }
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(1.2, .05, 5, 20), shadow);
-    rim.rotation.x = Math.PI / 2 + dish.rotation.x; rim.position.copy(dish.position); body.add(rim);
-  } else if (b.kind === 'refinery') {
-    // Ore hopper, processing tower and twin storage tanks.
-    box(body, 7.1, .45, 5.6, 0, .25, 0, dark);
-    box(body, 3.1, 2.1, 4.4, -1.55, 1.5, 0, armor);
-    box(body, 3.3, .25, 4.6, -1.55, 2.7, 0, edge);
-    box(body, 2.3, 1.4, .18, -.9, 1.1, -2.27, shadow);
-    box(body, 2.5, .2, .2, -.9, 1.9, -2.45, caution);
-    for (const z of [-1.2, 1.2]) {
-      cylinder(body, .9, .9, 2.7, 2, 1.7, z, steel, 12);
-      cylinder(body, .94, .94, .3, 2, 2.4, z, glow, 12);
-      cylinder(body, .2, .9, .65, 2, 3.35, z, shadow, 12);
-      cylinder(body, .25, .25, .12, 2, 3.72, z, steel);
-      for (const y of [.68, 1.55, 3]) cylinder(body, .95, .95, .1, 2, y, z, dark, 12);
-      box(body, 1.26, .24, .24, .85, 2.6, z, steel);
-    }
-    cylinder(body, .55, .7, 3.1, -2, 3.4, 1, shadow);
-    cylinder(body, .65, .65, .25, -2, 5, 1, caution);
-    cylinder(body, .47, .47, .06, -2, 5.14, 1, dark);
-    box(body, 2.5, .5, 1.9, -.7, 3.1, -.7, shadow);
-    for (let x = -1.5; x <= .2; x += .55) {
-      const chunk = new THREE.Mesh(new THREE.OctahedronGeometry(.48), mat(0xe5b64a, 0x9a6512, .22, .42, .42, 'ore'));
-      chunk.geometry.userData.hasUV = true;
-      chunk.position.set(x, 3.5, -.7); body.add(chunk);
-    }
-    box(body, 2.6, .13, .65, -.7, .55, -2.4, caution);
-  } else if (b.kind === 'factory') {
-    // Vehicle works: wide bay, external gantry, exhausts and roof machinery.
-    box(body, 6.45, .5, 6.1, 0, .27, 0, dark);
-    box(body, 5.75, 2.15, 5.35, 0, 1.56, .1, armor);
-    box(body, 5.9, .22, 5.5, 0, 2.74, .1, edge);
-    box(body, 3.7, 1.55, .16, 0, 1.14, -2.63, shadow);
-    for (let x = -1.5; x <= 1.5; x += .5) box(body, .12, 1.38, .08, x, 1.15, -2.74, steel);
-    box(body, 4.25, .32, .42, 0, 2.18, -2.8, glow);
-    for (const x of [-2.2, 2.2]) {
-      box(body, .4, 2.05, .5, x, 1.37, -2.75, edge);
-      box(body, .53, .25, 5.2, x, 2.95, 0, shadow);
-      box(body, .22, .12, 4.75, x, 3.14, 0, glow);
-      box(body, .58, .85, 1.05, x, .83, -1.95, steel);
-    }
-    // Machine housing, vents and paired stacks silhouette the roof.
-    box(body, 2.65, .8, 2.2, 0, 3.22, .35, shadow);
-    box(body, 2.35, .14, 1.9, 0, 3.7, .35, steel);
-    for (const x of [-.56, .56]) {
-      cylinder(body, .51, .51, .08, x, 3.81, .35, dark, 12);
-      cylinder(body, .12, .12, .1, x, 3.86, .35, steel);
-      for (let i = 0; i < 4; i++) box(body, .92, .05, .09, x, 3.86, .35, shadow, i * Math.PI / 4);
-    }
-    for (let x = -1.65; x <= 1.65; x += .33) box(body, .14, .18, 1.13, x, 2.89, -1.66, shadow);
-    for (const x of [-1.7, 1.7]) {
-      cylinder(body, .4, .5, 1.35, x, 3.66, 1.65, dark, 8);
-      cylinder(body, .47, .47, .19, x, 4.38, 1.65, edge, 8);
-      cylinder(body, .29, .29, .08, x, 4.5, 1.65, shadow, 8);
-      cylinder(body, .43, .43, .14, x, 4.1, 1.65, steel, 8);
-    }
-    for (const x of [-1.4, -.7, 0, .7, 1.4]) box(body, .42, .06, .14, x, .56, -2.94, caution, -.35);
+    box(body, 1.08, .32, .12, 0, .54, 1.86, dark);
   } else {
-    // Fortified barracks with a compact entrance and antenna tower.
-    box(body, 5.7, .45, 5.3, 0, .24, 0, dark);
-    box(body, 5.05, 1.85, 4.65, 0, 1.36, 0, armor);
-    box(body, 5.2, .32, 4.8, 0, 2.38, 0, edge);
-    box(body, 3.9, .45, 3.65, 0, 2.75, .15, shadow);
-    box(body, 3.45, .12, 3.2, 0, 3.02, .15, steel);
-    for (const x of [-2.2, 2.2]) {
-      box(body, .52, 1.7, .62, x, 1.27, -2.14, shadow);
-      box(body, .4, .22, 3.5, x, 2.6, 0, glow);
-    }
-    box(body, 2.25, 1.32, .15, 0, 1.05, -2.36, dark);
-    box(body, .12, 1.2, .08, 0, 1.05, -2.48, steel);
-    box(body, 2.55, .18, .2, 0, 1.88, -2.5, glow);
-    for (const x of [-1.6, 1.6]) box(body, .5, .35, .1, x, 1.48, -2.38, glow);
-    box(body, 1.7, .55, 1.6, -.55, 3.32, .05, edge);
-    box(body, 1.35, .17, 1.25, -.55, 3.7, .05, glow);
-    for (const z of [-.35, -.15, .05, .25, .45]) box(body, 1, .055, .09, -.55, 3.81, z, dark);
-    for (const x of [-1.4, -.7, 0, .7, 1.4]) {
-      box(body, .6, .44, .09, x, 1.63, 2.33, dark);
-      box(body, .46, .22, .1, x, 1.63, 2.34, steel);
-    }
-    cylinder(body, .15, .2, 1.35, 1.22, 3.66, .8, steel);
-    cylinder(body, .34, .34, .12, 1.22, 4.38, .8, glow, 8);
-    for (const z of [-1.2, -.65, -.1]) box(body, .74, .19, .3, 1, 3.15, z, dark);
+    const producer = b.kind === 'factory' || b.kind === 'barracks';
+    buildFacility(b.kind, body, tracker, {
+      box, cylinder, mat, glow, edge, dark, armor, steel, shadow, caution,
+      glass: mat(0x447880, 0x60b5d8, .38, .2, .38, 'steel'),
+      ore: mat(0xe5b64a, 0x9a6512, .22, .42, .42, 'ore'),
+      stencil: producer ? mat(0xffffff, 0, 0, .84, .16, `roof-${b.kind}-${b.team}`) : null,
+    });
+    if (producer) addExit(g, b, mat(0xffffff, 0, 0, .95, .04, `exit-${b.kind}`));
   }
   // Consolidate the small armor panels by material. This keeps the detailed
   // buildings inexpensive to draw on mobile while preserving individual
@@ -1600,6 +1507,7 @@ export function unitMesh(u) {
   if (u.team === 'enemy') g.rotation.y = Math.PI;
   return g;
 }
+const BAR_HEIGHT = { command: 8.4, refinery: 8.4, factory: 7.3, barracks: 7.3, emplacement: 3, ore_depot: 3 };
 const VEHICLES = new Set(['tank', 'collector', 'demolition']);
 function healthBar(width) {
   const g = new THREE.Group();
@@ -1777,8 +1685,9 @@ export class BattlefieldRenderer {
     }, { passive: false });
     this.resizeObserver = new ResizeObserver(() => this.resize()); this.resizeObserver.observe(container); this.resize();
   }
-  setView(view) {
+  setView(view, previewWidth = 0) {
     this.view = view === 'base' ? 'base' : 'map';
+    this.previewWidth = previewWidth;
     this.zoom = 1;
     this.resize();
   }
@@ -1793,7 +1702,8 @@ export class BattlefieldRenderer {
     const w = Math.max(1, this.container.clientWidth), h = Math.max(1, this.container.clientHeight);
     this.renderer.setSize(w, h, false);
     const aspect = w / h;
-    const height = (this.view === 'base' ? Math.max(38, 28 / aspect) : Math.max(88, 44 / aspect)) * (this.zoom || 1);
+    const framing = this.view === 'base' ? Math.max(38, 28 / aspect) : Math.max(88, 44 / aspect);
+    const height = Math.max(framing * this.zoom, (this.previewWidth || 0) / aspect);
     const focusZ = this.view === 'base' ? 30 : 0;
     this.camera.position.set(0, 110, 95 + focusZ);
     this.camera.lookAt(0, 0, focusZ);
@@ -1803,6 +1713,7 @@ export class BattlefieldRenderer {
   }
   reset() {
     this.lastTime = 0;
+    this.hasSnapshot = false;
     this.lastFrame = performance.now();
     this.lastShotId = 0;
     this.lastExplosionId = 0;
@@ -1882,6 +1793,11 @@ export class BattlefieldRenderer {
     for (const item of [...snapshot.buildings, ...snapshot.units]) {
       const isUnit = 'state' in item, key = `${isUnit ? 'u' : 'b'}${item.id}`; alive.add(key);
       let entity = this.entities.get(key);
+      if (isUnit && this.hasSnapshot && item.state !== 'garrison' && (!entity || entity.garrison != null)) {
+        const source = dispatchSource(item, entity?.garrison, snapshot.buildings);
+        const exit = source && this.entities.get(`b${source.id}`)?.exit;
+        if (exit) exit.dispatched = time;
+      }
       if (!entity) {
         const group = new THREE.Group(); group.userData.entityId = item.id;
         group.add(isUnit ? unitMesh(item) : buildingMesh(item));
@@ -1897,7 +1813,7 @@ export class BattlefieldRenderer {
           hitTarget.position.y = 1; group.add(hitTarget);
         }
         const selection = ring(isUnit && ['tank', 'demolition'].includes(item.kind) ? 1.8 : 1.25, 0x9eff40, .95); selection.visible = false; group.add(selection);
-        const hp = healthBar(isUnit ? 1.8 : 4.5); hp.position.y = isUnit ? (item.kind === 'tank' ? 2.3 : 2.5) : (item.kind === 'command' ? 6.8 : 5.1); group.add(hp);
+        const hp = healthBar(isUnit ? 1.8 : 4.5); hp.position.y = isUnit ? (item.kind === 'tank' ? 2.3 : 2.5) : BAR_HEIGHT[item.kind]; group.add(hp);
         const profile = !isUnit ? (item.kind === 'emplacement' || item.kind === 'ore_depot' ? 'emplacement' : 'structure') : VEHICLES.has(item.kind) ? 'vehicle' : 'infantry';
         const list = (Math.random() < .5 ? -1 : 1) * (.07 + Math.random() * .04);
         const damage = new ModelDamage(group.children[0], profile, {
@@ -1912,7 +1828,8 @@ export class BattlefieldRenderer {
           wire: mat(0xd89634, 0x2ec8ff, .45, .5, .5, 'tread'),
         }, { kind: item.kind, list });
         this.scene.add(group); entity = {group, selection, hp, hitTarget, cargo, damage, kind: item.kind, isUnit, selectable: false, emission: 0,
-          sparkTimer: 0, nextSpark: .3 + Math.random() * .5, looseTimer: 0,
+          exit: group.children[0].userData.exit,
+          sparkTimer: 0, nextSpark: .3 + Math.random() * .5,
           ...motionState(item.id),
           // Health and where the last hit came from, for the damage shown on the model.
           fraction: 1, hitFrom: null, hitAt: -Infinity,
@@ -1924,6 +1841,7 @@ export class BattlefieldRenderer {
         animateModel(entity, item, firing.get(key), state, motion);
       }
       entity.group.position.set(item.x, 0, item.z);
+      entity.garrison = item.garrison;
       entity.group.visible = item.state !== 'garrison';
       entity.cargo?.update(item, snapshot.buildings, dt, reducedMotion);
       if (entity.cargo) {
@@ -1936,10 +1854,7 @@ export class BattlefieldRenderer {
         // Structures rise from their foundations while under construction.
         entity.group.children[0].scale.y = .25 + .75 * (1 - item.construction_remaining / item.construction_time);
       }
-      if (item.kind === 'emplacement') {
-        entity.hp.position.y = 3;
-      } else if (item.kind === 'ore_depot') {
-        entity.hp.position.y = 3;
+      if (item.kind === 'ore_depot') {
         entity.storedOre = item.stored_ore || 0;
         const orePile = entity.group.children[0].userData.orePile;
         if (orePile) {
@@ -1955,6 +1870,11 @@ export class BattlefieldRenderer {
       entity.hp.userData.fill.position.x = -(1 - fraction) * (isUnit ? 1.8 : 4.5) / 2;
       entity.hp.userData.fill.material.color.setHex([0x76e6a3, 0xf8c65f, 0xff7065][state]);
       entity.hp.quaternion.copy(this.camera.quaternion);
+    }
+    this.hasSnapshot = true;
+    for (const building of snapshot.buildings) {
+      const exit = this.entities.get(`b${building.id}`).exit;
+      if (exit) updateExit(exit, !building.construction_remaining, time, reducedMotion);
     }
     for (const { key, shot } of shots) {
       const victim = this.entities.get(`${shot.target_is_unit ? 'u' : 'b'}${shot.target_id}`);
@@ -2031,23 +1951,25 @@ export class BattlefieldRenderer {
   // and throw off debris and parts; Damaged vehicles and buildings smoke and
   // spark electrically from their wounds, and Critical ones burn and arc.
   showDamage(entity, dt, now) {
+    const { damage } = entity;
     const heavy = !entity.isUnit || VEHICLES.has(entity.kind), visible = entity.group.visible;
-    const opened = entity.damage.update(entity.fraction, now - entity.hitAt < 3000 ? entity.hitFrom : null);
-    const detached = entity.damage.takeDetached();
+    const opened = damage.update(entity.fraction, now - entity.hitAt < 3000 ? entity.hitFrom : null);
+    const detached = damage.takeDetached();
     if (visible) {
       for (const part of detached) {
         this.combatEffects.dropPart(part);
-        if (heavy || entity.kind === 'rocket') {
+        if (!damage.isFacility && (heavy || entity.kind === 'rocket')) {
           this.combatEffects.electricSpark(part.origin, entity.isUnit ? .65 : .85);
         }
       }
       if (heavy && opened.length) {
-        this.combatEffects.burst(entity.damage.locate(opened[opened.length - 1], this.point), entity.isUnit ? .32 : .42, false);
-        this.combatEffects.electricSpark(this.point, entity.isUnit ? .65 : .85);
+        this.combatEffects.burst(damage.locate(opened[opened.length - 1], this.point), entity.isUnit ? .32 : .42, false);
+        if (!damage.isFacility) this.combatEffects.electricSpark(this.point, entity.isUnit ? .65 : .85);
+        else if (damage.circuit) entity.sparkTimer = entity.nextSpark;
       }
     }
     const state = condition(entity.fraction);
-    if (!visible || !state || !entity.damage.wounds.length) {
+    if (!visible || !state || !damage.wounds.length) {
       entity.emission = 0; entity.sparkTimer = 0; return;
     }
     if (heavy || (entity.kind === 'rocket' && state === 2)) {
@@ -2055,15 +1977,24 @@ export class BattlefieldRenderer {
       if (entity.sparkTimer >= entity.nextSpark) {
         entity.sparkTimer = 0;
         entity.nextSpark = (state === 2 ? .15 : .35) + Math.random() * (state === 2 ? .17 : .30);
-        const origin = entity.damage.vent(state === 2 ? 3 : 4, this.point);
-        this.combatEffects.electricSpark(origin, !entity.isUnit ? .95 : entity.kind === 'rocket' ? .45 : .75);
+        if (damage.isFacility) {
+          if (damage.circuit && !this.combatEffects.reducedMotion.matches) {
+            const end = new THREE.Vector3();
+            damage.locateCircuit(this.point, end);
+            this.combatEffects.electricSpark(this.point, 1.26, end);
+          }
+        } else {
+          const origin = damage.vent(state === 2 ? 3 : 4, this.point);
+          this.combatEffects.electricSpark(origin, !entity.isUnit ? .95 : entity.kind === 'rocket' ? .45 : .75);
+        }
       }
     }
     if (!heavy) { entity.emission = 0; return; }
     entity.emission += dt;
-    if (entity.emission < .18) return;
+    if (entity.emission < (damage.isFacility && state === 2 ? .11 : .18)) return;
     entity.emission = 0;
-    const origin = entity.damage.vent(state === 2 ? 3 : 4, this.point);
+    const origin = damage.vent(state === 2 ? 3 : 4, this.point);
+    if (damage.isFacility) origin.y += .24;
     if (state === 2) this.combatEffects.burn(origin, entity.isUnit ? .65 : 1.2);
     else this.combatEffects.smokePuff(origin, entity.isUnit ? .7 : 1.3);
   }

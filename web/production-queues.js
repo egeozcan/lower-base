@@ -81,7 +81,7 @@ export class ProductionQueues {
         if (index === 0) button.style.setProperty('--progress', Math.min(1, snapshot[`${building.kind}_progress`]));
       });
       // Sit just above the roof and health bar; additional rows grow upward.
-      this.anchor.set(building.x, 6.2, building.z).project(camera);
+      this.anchor.set(building.x, 8.3, building.z).project(camera);
       grid.hidden = Math.abs(this.anchor.x) > 1 || Math.abs(this.anchor.y) > 1 || Math.abs(this.anchor.z) > 1;
       grid.style.left = `${(this.anchor.x + 1) * width / 2}px`;
       grid.style.top = `${(1 - this.anchor.y) * height / 2}px`;

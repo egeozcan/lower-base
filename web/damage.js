@@ -13,8 +13,18 @@ export const condition = fraction => fraction <= CRITICAL ? 2 : fraction <= DAMA
 // `reach` is how far a wound spreads, `sag` and `crumple` how far it bends the
 // model, `grime` the soot a wrecked model carries all over, and `rubble` the
 // chunks each wound knocks to the ground.
+// The fourth breach opens a live circuit. Reserve the largest failures for
+// the last two stages, even if a single hit skips several thresholds.
+const STRUCTURE_STAGES = [
+  { health: 1, loss: 'trim' },
+  { health: .8, loss: 'panel' },
+  { health: .65, loss: 'trim' },
+  { health: DAMAGED, loss: 'switchgear' },
+  { health: .375, loss: 'panel' },
+  { health: CRITICAL, loss: 'panel' },
+];
 const PROFILES = {
-  structure: { wounds: 6, reach: 3.6, sag: .5, crumple: .14, grime: .22, rubble: 3 },
+  structure: { wounds: STRUCTURE_STAGES.length, reach: 3.25, sag: .37, crumple: .11, grime: .22, rubble: 3 },
   emplacement: { wounds: 5, reach: 1.4, sag: .14, crumple: .08, grime: .26, rubble: 0 },
   vehicle: { wounds: 5, reach: 1.8, sag: .13, crumple: .07, grime: .32, rubble: 0 },
   infantry: { wounds: 3, reach: 1, sag: 0, crumple: 0, grime: .4, rubble: 0 },
@@ -61,7 +71,14 @@ function sootShader(shader) {
         sootMix = smoothstep(.4, .58, noisy);
         float crack = abs(sootNoise(vSootAt * 4.8 + 11.3));
         emberSeam = (1. - smoothstep(.0, .09, crack)) * smoothstep(.80, .96, vSoot);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.38, .4, .37), scrapeMix * .7);
+        #ifdef FACILITY
+          // Keep the large sheltered surfaces dark. Only isolated hot spots
+          // in the blackened edge of a tear should be incandescent.
+          emberSeam *= .42 * smoothstep(.08, .3, grain);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.19, .16, .12), scrapeMix * .48);
+        #else
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.38, .4, .37), scrapeMix * .7);
+        #endif
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * .15 + .01, sootMix * .94);
       }`)
     .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
@@ -71,8 +88,9 @@ function sootShader(shader) {
       totalEmissiveRadiance += vec3(.85, .26, .04) * emberSeam * .55;`);
 }
 /** A copy of a standard material that shows the `soot` vertex attribute. */
-export function sootVariant(material) {
+export function sootVariant(material, isFacility = false) {
   const variant = material.clone();
+  if (isFacility) variant.defines.FACILITY = 1;
   variant.onBeforeCompile = sootShader;
   return variant;
 }
@@ -94,6 +112,29 @@ function accessoryMaterial(materials, key, color, emissive = 0, intensity = 0) {
   return fallbackMaterials[key];
 }
 
+// Keep a torn assembly in one draw even if it came from several material
+// batches. Bake its current pose and finish into vertices relative to the pivot.
+function tornSection(entry, pivot) {
+  const positions = [], colors = [], uvs = [], color = new THREE.Color();
+  const ash = new THREE.Color(0x302d28);
+  for (const { mesh, start, count } of entry.spans) {
+    color.copy(mesh.material.color).lerp(ash, .34);
+    const { uv } = mesh.geometry.attributes;
+    uvs.push(...uv.array.subarray(start * 2, (start + count) * 2));
+    for (let i = start; i < start + count; i++) {
+      tempVec.fromBufferAttribute(mesh.geometry.attributes.position, i).applyMatrix4(mesh.matrixWorld).sub(pivot);
+      positions.push(tempVec.x, tempVec.y, tempVec.z);
+      colors.push(color.r, color.g, color.b);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 export class ModelDamage {
   /**
    * `materials.soot` maps a model material to its shared soot variant and
@@ -105,6 +146,8 @@ export class ModelDamage {
     this.wounds = []; this.parts = null; this.partByMesh = null; this.rubble = null; this.vented = 0;
     this.breakable = []; this.detached = []; this.bandageStage = 0;
     this.scars = []; this.sparkSockets = [];
+    this.isFacility = this.profile === PROFILES.structure;
+    this.circuit = null;
   }
   /**
    * Open the wounds due at this share of health, facing `from` (a world
@@ -112,6 +155,7 @@ export class ModelDamage {
    */
   update(fraction, from) {
     const due = fraction >= .999 ? 0
+      : this.isFacility ? STRUCTURE_STAGES.reduce((n, stage) => n + (fraction <= stage.health), 0)
       : this.profile === PROFILES.infantry ? (fraction <= CRITICAL ? 3 : fraction <= DAMAGED ? 2 : 1)
       : fraction > DAMAGED ? 1
       : fraction > CRITICAL ? Math.max(2, Math.min(this.profile.wounds - 1, Math.ceil((1 - fraction) * this.profile.wounds)))
@@ -136,13 +180,17 @@ export class ModelDamage {
   }
   /** World position of a wound, into `target`. */
   locate(wound, target) {
-    return wound.mesh.localToWorld(target.copy(wound.at));
+    return wound.mesh.localToWorld(target.copy(wound.vent || wound.at));
   }
   /** The next of the `count` newest wounds or torn-part sockets to smoke, burn, or spark, into `target`. */
   vent(count, target) {
     if (this.sparkSockets.length && this.vented % 2 === 1) {
       const socket = this.sparkSockets[(this.vented++) % this.sparkSockets.length];
       return socket.parent.localToWorld(target.copy(socket.at));
+    }
+    if (this.isFacility) {
+      // Feed a sustained plume from a breach clear of the walls.
+      return this.locate(this.highVent, target);
     }
     const among = Math.min(count, this.wounds.length);
     return this.locate(this.wounds[this.wounds.length - 1 - this.vented++ % among], target);
@@ -161,7 +209,7 @@ export class ModelDamage {
       }
       const position = object.geometry.attributes.position;
       object.geometry.setAttribute('soot', new THREE.BufferAttribute(new Float32Array(position.count), 1));
-      object.material = this.materials.soot(object.material);
+      object.material = this.materials.soot(object.material, this.isFacility);
       const rest = position.array.slice();
       for (let i = 0; i < rest.length; i += 3) {
         this.halfX = Math.max(this.halfX, Math.abs(rest[i]));
@@ -175,10 +223,83 @@ export class ModelDamage {
     this.vertices = this.parts.reduce((sum, part) => sum + part.rest.length / 3, 0);
     this.breakable = this.model.userData.breakable || [];
   }
+  // Choose a real assembly on the side that took the hit. Work in world
+  // space so a rotated enemy building sheds parts toward the same attacker.
+  breach(from, collapse = false) {
+    this.model.updateWorldMatrix(true, true);
+    this.model.getWorldPosition(center);
+    const dx = from ? from.x - center.x : 0, dz = from ? from.z - center.z : 0;
+    const length = Math.hypot(dx, dz) || 1;
+    const loss = collapse ? 'panel' : STRUCTURE_STAGES[this.wounds.length].loss;
+    let best, score = -Infinity;
+    for (const part of this.breakable) {
+      // Reserve powered covers until the Damaged threshold. Once the ideal
+      // part on a flank is gone, tear off nearby trim before crossing the roof.
+      if (part.state === 2 || !!part.contacts !== (loss === 'switchgear')) continue;
+      part.parent.localToWorld(point.copy(part.at)).sub(center);
+      const facing = (dx * point.x + dz * point.z) / (length * (Math.hypot(point.x, point.z) || 1));
+      const matches = loss === (part.protruding ? 'trim' : 'panel');
+      const rank = facing + (facing > 0 ? 2 : 0) + (matches ? .85 : 0) + part.state * .12 + part.size.length() * .05;
+      if (rank > score) { best = part; score = rank; }
+    }
+    if (!best) return null;
+    return { mesh: best.spans[0].mesh, at: best.at, assembly: best };
+  }
+  // Both ends are recomputed from the same bend as the two exposed posts.
+  locateCircuit(start, end) {
+    const entry = this.circuit;
+    entry.parent.localToWorld(start.copy(entry.terminals[0]));
+    entry.parent.localToWorld(end.copy(entry.terminals[1]));
+  }
+  // Fatal hits can remove a healthy building between snapshots. Tear loose
+  // two more sections before the remaining frame becomes a wreck.
+  collapse(from) {
+    if (!this.isFacility) return;
+    if (!this.parts) this.prepare();
+    // The impact flank may already be stripped of every removable part.
+    const body = this.parts[0].mesh.parent;
+    let impact = from ? body.worldToLocal(new THREE.Vector3(from.x, 0, from.z)) : this.wounds.at(-1)?.at;
+    for (let i = 0; i < 2; i++) {
+      const wound = this.breach(from, true);
+      if (!wound) break;
+      impact ??= wound.at;
+      this.detachPart(wound.assembly, wound);
+    }
+    this.repaint();
+    // Prepare the final shape once. The hit side folds inward first. Keep
+    // enough of the original finish to distinguish the frame from the cladding.
+    const axis = impact ? Math.hypot(impact.x, impact.z) || 1 : 1;
+    const ash = new THREE.Color(0x302d28);
+    for (const { mesh } of this.parts) {
+      const { position, soot } = mesh.geometry.attributes;
+      const tint = mesh.material.color.clone().lerp(ash, .76);
+      const colors = new THREE.BufferAttribute(new Float32Array(position.array.length), 3);
+      const fold = new THREE.BufferAttribute(new Float32Array(position.array.length), 3);
+      for (let i = 0; i < position.count; i++) {
+        const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+        const facing = impact ? (x * impact.x + z * impact.z) / (axis * 4) : 0;
+        const loss = Math.max(0, y - .35) * (.44 + .28 * facing + .11 * wobble(x, y, z, 2));
+        fold.setXYZ(i, -x * loss * .07, -loss, -z * loss * .07);
+        const light = 1 - soot.getX(i) * .78;
+        colors.setXYZ(i, tint.r * light, tint.g * light, tint.b * light);
+      }
+      // Morph targets change the vertex layout. Give the wreck a fresh
+      // geometry while reusing the existing CPU-side attribute arrays.
+      const shell = new THREE.BufferGeometry();
+      for (const key of ['position', 'normal', 'uv']) shell.setAttribute(key, mesh.geometry.attributes[key]);
+      shell.setAttribute('color', colors);
+      shell.morphTargetsRelative = true;
+      shell.morphAttributes.position = [fold];
+      mesh.geometry.dispose();
+      mesh.geometry = shell;
+      mesh.updateMorphTargets();
+    }
+  }
   // Pick the corner for a new wound: high on the model, on the side the hit
   // came from, and away from the wounds already there.
   open(from) {
     if (!this.vertices) return null;
+    if (this.isFacility) return this.breach(from);
     this.model.updateWorldMatrix(true, true);
     this.model.getWorldPosition(center);
     const fromX = from ? from.x - center.x : 0, fromZ = from ? from.z - center.z : 0;
@@ -205,6 +326,17 @@ export class ModelDamage {
   // Loosen or blow off exterior parts near a newly opened wound.
   damageParts(wound, fraction) {
     if (!this.breakable.length) return;
+    if (this.isFacility) {
+      this.detachPart(wound.assembly, wound);
+      const adjacent = this.breakable.filter(part => !part.state && !part.contacts)
+        .sort((a, b) => a.at.distanceToSquared(wound.at) - b.at.distanceToSquared(wound.at))[0];
+      if (adjacent && adjacent.at.distanceTo(wound.at) < this.profile.reach) {
+        const x = Math.sign(adjacent.at.x), z = Math.sign(adjacent.at.z);
+        adjacent.state = 1;
+        adjacent.tilt = { rx: z * .23, ry: x * .1, rz: -x * .26, dx: x * .11, dy: -.04, dz: z * .12 };
+      }
+      return;
+    }
     const byId = id => this.breakable.find(entry => entry.id === id);
     const side = Math.sign(this.list) || 1;
     const stage = this.wounds.length;
@@ -309,8 +441,16 @@ export class ModelDamage {
     }
     if (length > .01) { outX /= length; outZ /= length; }
     else { outX = Math.cos(this.wounds.length * 2.1); outZ = Math.sin(this.wounds.length * 2.1); }
-    this.sparkSockets.push({ parent: entry.parent, at: entry.at.clone() });
-    if (this.profile !== PROFILES.infantry) this.addInternalScar(entry);
+    if (this.isFacility) {
+      // The mesh already has an inner shell, rafters and service equipment.
+      if (entry.contacts) {
+        entry.terminals = entry.contacts.map(contact => contact.clone());
+        this.circuit = entry;
+      }
+    } else {
+      this.sparkSockets.push({ parent: entry.parent, at: entry.at.clone() });
+      if (this.profile !== PROFILES.infantry) this.addInternalScar(entry);
+    }
     const item = {
       id: entry.id,
       shape: entry.shape || 'plate',
@@ -320,8 +460,10 @@ export class ModelDamage {
       size: entry.size.clone(),
       color: entry.color ?? 0x6e756e,
     };
+    // Only copy spans for an actual drop, before repaint hides the faces.
+    if (this.isFacility) item.geometry = tornSection(entry, origin);
     this.detached.push(item);
-    if (wound) {
+    if (wound && !this.isFacility) {
       if (!wound.detached) wound.detached = [];
       wound.detached.push(item);
     }
@@ -434,33 +576,49 @@ export class ModelDamage {
       }
     }
   }
+  bend(x, y, z, wounds, result) {
+    const { reach, sag, crumple } = this.profile;
+    const baseFloor = this.profile === PROFILES.emplacement ? .38 : .2;
+    // The base stays planted: walls and roofs give way above it.
+    const loose = Math.max(0, Math.min(1, y - baseFloor));
+    let clean = 1, dx = 0, dy = 0, dz = 0;
+    for (const wound of wounds) {
+      const distance = Math.hypot(x - wound.at.x, y - wound.at.y, z - wound.at.z);
+      if (distance >= reach) continue;
+      const near = 1 - distance / reach;
+      clean *= 1 - Math.min(1, near * 1.25);
+      const push = near * near * loose, axis = Math.hypot(wound.at.x, wound.at.z) || 1;
+      dx += push * (-wound.at.x / axis * sag * .5 + crumple * wobble(x, y, z, 0));
+      dy += push * (-sag + crumple * .5 * wobble(x, y, z, 1));
+      dz += push * (-wound.at.z / axis * sag * .5 + crumple * wobble(x, y, z, 2));
+    }
+    result.set(x + dx, y + dy, z + dz);
+    return clean;
+  }
   // Recompute soot and shape from the undamaged model and every wound.
   repaint() {
-    const { reach, sag, crumple, grime, wounds: most } = this.profile;
+    const { grime, wounds: most } = this.profile;
     const worn = grime * this.wounds.length / most;
-    const baseFloor = this.profile === PROFILES.emplacement ? .38 : .2;
+    if (this.isFacility) {
+      for (const wound of this.wounds) {
+        const { x, y, z } = wound.at;
+        this.bend(x, y, z, this.wounds, wound.vent ??= new THREE.Vector3());
+      }
+      const recent = this.wounds.slice(-3);
+      this.highVent = recent.reduce((highest, wound) =>
+        wound.vent.y > highest.vent.y ? wound : highest, recent[0]);
+      this.circuit?.contacts.forEach(({ x, y, z }, i) => this.bend(x, y, z, this.wounds, this.circuit.terminals[i]));
+    }
     for (const part of this.parts) {
       const wounds = this.wounds.filter(wound => wound.mesh.parent === part.mesh.parent);
       const { position, soot } = part.mesh.geometry.attributes, rest = part.rest;
       const bent = part.bent = new Uint8Array(position.count);
       for (let i = 0; i < position.count; i++) {
         const x = rest[i * 3], y = rest[i * 3 + 1], z = rest[i * 3 + 2];
-        // The base stays planted: walls and roofs give way above it.
-        const loose = Math.max(0, Math.min(1, y - baseFloor));
-        let clean = 1 - worn, dx = 0, dy = 0, dz = 0;
-        for (const wound of wounds) {
-          const distance = Math.hypot(x - wound.at.x, y - wound.at.y, z - wound.at.z);
-          if (distance >= reach) continue;
-          const near = 1 - distance / reach;
-          clean *= 1 - Math.min(1, near * 1.25);
-          const push = near * near * loose, axis = Math.hypot(wound.at.x, wound.at.z) || 1;
-          dx += push * (-wound.at.x / axis * sag * .5 + crumple * wobble(x, y, z, 0));
-          dy += push * (-sag + crumple * .5 * wobble(x, y, z, 1));
-          dz += push * (-wound.at.z / axis * sag * .5 + crumple * wobble(x, y, z, 2));
-        }
-        soot.array[i] = 1 - clean;
-        position.setXYZ(i, x + dx, y + dy, z + dz);
-        if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > .004) bent[i] = 1;
+        const clean = this.bend(x, y, z, wounds, tempVec);
+        soot.array[i] = 1 - clean * (1 - worn);
+        position.setXYZ(i, tempVec.x, tempVec.y, tempVec.z);
+        if (Math.abs(tempVec.x - x) + Math.abs(tempVec.y - y) + Math.abs(tempVec.z - z) > .004) bent[i] = 1;
       }
     }
     for (const entry of this.breakable) {

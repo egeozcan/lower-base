@@ -185,6 +185,9 @@ export class CombatEffects {
       helmet: makeFallenPool(new THREE.SphereGeometry(.5, 8, 5, 0, Math.PI * 2, 0, Math.PI * .65), this.fallenMaterial, smallCap, this.scene),
       rod: makeFallenPool(new THREE.CylinderGeometry(.42, .5, 1, 6).rotateX(Math.PI / 2), this.fallenMaterial, smallCap, this.scene),
     };
+    this.sectionLimit = compact ? 12 : 24;
+    this.sections = [];
+    this.sectionMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, map: this.fallenMap, roughness: .87, metalness: .26 });
     this.fallenParts = this.fallenBatches.plate.mesh;
     this.fallenPieces = [];
     this.time = 0;
@@ -192,7 +195,50 @@ export class CombatEffects {
     this.demolitionShake = 0;
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   }
+  // Unique multi-material assemblies share the ordinary debris physics, but
+  // keep their silhouette through flight and landing. Bound even settled draws.
+  dropSection({ geometry, origin, outX, outZ }) {
+    if (this.sections.length >= this.sectionLimit) {
+      const oldest = this.sections.shift();
+      this.fallenPieces = this.fallenPieces.filter(p => p !== oldest);
+      this.removeSection(oldest);
+    }
+    geometry.computeBoundingBox();
+    const size = geometry.boundingBox.getSize(new THREE.Vector3());
+    const pivot = geometry.boundingBox.getCenter(new THREE.Vector3()).add(origin);
+    geometry.center();
+    const mesh = new THREE.Mesh(geometry, this.sectionMaterial);
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.position.copy(pivot);
+    this.scene.add(mesh);
+    const speed = random(3.6, 5.2);
+    const piece = { mesh, shape: 'section', x: pivot.x, y: pivot.y, z: pivot.z,
+      vx: outX * speed, vy: random(2, 4), vz: outZ * speed,
+      ax: 0, ay: 0, az: 0, spin: random(-5, 5), bounces: 2, moving: true,
+      sx: Math.max(size.x, size.z), sy: Math.min(size.x, size.y, size.z), size };
+    this.sections.push(piece);
+    if (this.reducedMotion.matches) {
+      piece.x += outX * 3;
+      piece.z += outZ * 3;
+      this.settleSection(piece);
+    } else this.fallenPieces.push(piece);
+    return piece;
+  }
+  settleSection(p) {
+    // Rest the broadest face on the terrain, even for vertical wall panels.
+    p.moving = false;
+    p.y = surfaceY(p.x, p.z) + p.sy * .5;
+    p.ax = p.size.z === p.sy ? Math.PI / 2 : 0;
+    p.az = !p.ax && p.size.x === p.sy ? Math.PI / 2 : 0;
+    p.mesh.position.set(p.x, p.y, p.z);
+    p.mesh.rotation.set(p.ax, p.ay, p.az, 'YXZ');
+  }
+  removeSection(piece) {
+    this.scene.remove(piece.mesh);
+    piece.mesh.geometry.dispose();
+  }
   dropPart(part) {
+    if (part.geometry) return this.dropSection(part);
     const origin = part.origin;
     const shape = this.fallenBatches[part.shape] ? part.shape : 'plate';
     const pool = this.fallenBatches[shape];
@@ -265,10 +311,10 @@ export class CombatEffects {
     }
     return piece;
   }
-  electricSpark(position, scale = 1) {
+  electricSpark(position, scale = 1, contact = null) {
     this.emit('flash', position, { size: .48 * scale, life: .055, vy: 0, color: 0x38d8ff });
     this.emit('flash', position, { size: .22 * scale, life: .04, vy: 0, color: 0xebfcff });
-    const count = 10 + Math.floor(Math.random() * 5);
+    const count = (contact ? 4 : 10) + Math.floor(Math.random() * 5);
     const colors = [0x00d8ff, 0x4ae8ff, 0xffb820, 0xff7810];
     for (let i = 0; i < count; i++) {
       const angle = random(0, Math.PI * 2), speed = random(2.4, 6.4) * scale;
@@ -282,16 +328,16 @@ export class CombatEffects {
         gravity: 22,
         bounces: 2,
         angle,
-        color: colors[i % colors.length],
+        color: colors[i % (contact ? 2 : colors.length)],
       });
     }
-    const bolts = 2 + (Math.random() < .5 ? 1 : 0);
+    const bolts = contact ? 1 : 2 + (Math.random() < .5 ? 1 : 0);
     for (let b = 0; b < bolts; b++) {
       if (this.arcs.length >= 24) this.removeArc(this.arcs.shift());
       const span = (.65 + Math.random() * .75) * scale;
       const theta = random(0, Math.PI * 2), dy = random(-.25, .65) * scale;
       const start = new THREE.Vector3(position.x, position.y, position.z);
-      const end = new THREE.Vector3(
+      const end = contact || new THREE.Vector3(
         position.x + Math.cos(theta) * span,
         Math.max(.08, position.y + dy),
         position.z + Math.sin(theta) * span,
@@ -299,9 +345,11 @@ export class CombatEffects {
       const points = [];
       for (let i = 0; i <= 6; i++) {
         const f = i / 6, jitter = i === 0 || i === 6 ? 0 : .20 * scale;
+        // A short jumps up over the cover plate, then grounds on the other post.
+        const lift = contact ? Math.sin(Math.PI * f) * .77 : 0;
         points.push(new THREE.Vector3(
-          THREE.MathUtils.lerp(start.x, end.x, f) + random(-jitter, jitter),
-          Math.max(.05, THREE.MathUtils.lerp(start.y, end.y, f) + random(-jitter, jitter)),
+          THREE.MathUtils.lerp(start.x, end.x, f) + lift * .55 + random(-jitter, jitter),
+          Math.max(.05, THREE.MathUtils.lerp(start.y, end.y, f) + lift + random(-jitter, jitter)),
           THREE.MathUtils.lerp(start.z, end.z, f) + random(-jitter, jitter),
         ));
       }
@@ -327,7 +375,7 @@ export class CombatEffects {
       group.renderOrder = 3;
       group.add(halo, core);
       this.scene.add(group);
-      this.arcs.push({ group, haloMat, coreMat, age: 0, life: random(.14, .22) });
+      this.arcs.push({ group, haloMat, coreMat, age: 0, fresh: !!contact, life: contact ? .23 : random(.14, .22) });
     }
   }
   removeArc(arc) {
@@ -506,6 +554,10 @@ export class CombatEffects {
     // Keep the actual silhouette as a scorched wreck. The model is detached
     // before its selection and health UI are disposed by the renderer.
     const model = entity.group.children[0];
+    if (entity.damage.isFacility) {
+      entity.damage.collapse(entity.hitFrom);
+      for (const part of entity.damage.takeDetached()) this.dropPart(part);
+    }
     entity.group.remove(model);
     const wreck = new THREE.Group(); wreck.position.copy(entity.group.position); wreck.add(model);
     for (const child of [...model.children]) {
@@ -517,8 +569,18 @@ export class CombatEffects {
     }
     const material = new THREE.MeshStandardMaterial({ color: heavy ? 0x33332c : 0x55543d,
       roughness: 1, transparent: true });
+    const shell = entity.damage.isFacility ? new THREE.MeshStandardMaterial({
+      color: 0xc3bdb2, vertexColors: true, map: this.fallenMap,
+      flatShading: true, roughness: .94, transparent: true,
+    }) : null;
+    const folding = [];
     model.traverse(object => {
-      if (object.isMesh) { object.material = material; object.castShadow = false; }
+      if (!object.isMesh) return;
+      if (shell && object.morphTargetInfluences) {
+        object.material = shell;
+        folding.push(object);
+      } else object.material = material;
+      object.castShadow = false;
     });
     this.scene.add(wreck);
     // The ground keeps the scar after the wreck is gone. A truck's own blast
@@ -536,9 +598,9 @@ export class CombatEffects {
       size: random(.12, .35) * scale, spin: random(-5, 5), angle: random(0, 6.28),
     }));
     if (this.remains.length >= 32) this.removeRemains(this.remains.shift());
-    this.remains.push({ wreck, model, material, debris, pieces, age: 0, emission: 0,
+    this.remains.push({ wreck, model, material, shell, folding, debris, pieces, age: 0, emission: 0,
       duration: heavy ? 10 : 3, heavy, vehicle, scale, position,
-      rotation: model.rotation.clone() });
+      height: model.scale.y, rotation: model.rotation.clone() });
   }
   removeProjectile(projectile) {
     this.scene.remove(projectile.mesh);
@@ -550,7 +612,34 @@ export class CombatEffects {
       object.geometry?.dispose();
       if (object.isInstancedMesh) object.dispose();
     });
+    remains.shell?.dispose();
     remains.debris.dispose(); remains.debris.geometry.dispose(); remains.material.dispose();
+  }
+  advancePart(p, dt) {
+    p.x += p.vx * dt;
+    p.y += (p.vy - 7.5 * dt) * dt;
+    p.z += p.vz * dt;
+    p.vy -= 15 * dt;
+    p.ax += p.spin * dt;
+    p.ay += p.spin * .7 * dt;
+    p.az += p.spin * .9 * dt;
+    const floor = surfaceY(p.x, p.z) + p.sy * .5;
+    if (p.y <= floor) {
+      p.y = floor;
+      if (p.bounces > 0 && Math.abs(p.vy) > .6) {
+        p.vy = -p.vy * .36;
+        p.vx *= .55;
+        p.vz *= .55;
+        p.spin *= .55;
+        p.bounces--;
+        this.emit('dust', { x: p.x, y: floor + .05, z: p.z }, { size: Math.max(.22, p.sx * .75), life: .4, vy: .3, color: 0x7e765c });
+        this.emit('spark', { x: p.x, y: floor + .05, z: p.z }, { size: .06, life: .22, vy: random(.8, 2), vx: random(-1, 1), vz: random(-1, 1), gravity: 12, color: 0xffd47a });
+      } else {
+        p.moving = false;
+        p.ax = (Math.random() - .5) * .2;
+        p.az = (Math.random() - .5) * .2;
+      }
+    }
   }
   update(dt, camera) {
     this.time += dt;
@@ -590,14 +679,18 @@ export class CombatEffects {
       r.age += dt;
       if (r.age >= r.duration) { this.removeRemains(r); return false; }
       const collapse = 1 - Math.pow(1 - clamp(r.age / .6), 3);
-      if (r.heavy) {
-        r.model.scale.y = 1 - collapse * (r.vehicle ? .35 : .75);
+      if (r.shell) {
+        for (const mesh of r.folding) mesh.morphTargetInfluences[0] = collapse;
+        r.model.scale.y = r.height * (1 - collapse * .58);
+      } else if (r.heavy) {
+        r.model.scale.y = r.height * (1 - collapse * (r.vehicle ? .35 : .75));
         r.model.rotation.z = r.rotation.z + collapse * (r.vehicle ? .16 : .06);
       } else {
         r.model.rotation.x = r.rotation.x - collapse * Math.PI / 2;
         r.model.position.y = collapse * .2;
       }
       r.material.opacity = clamp((r.duration - r.age) / 2);
+      if (r.shell) r.shell.opacity = r.material.opacity;
       r.wreck.position.y = -Math.max(0, 1 - r.material.opacity) * .25;
       for (let i = 0; i < r.pieces.length; i++) {
         const p = r.pieces[i];
@@ -621,7 +714,8 @@ export class CombatEffects {
       return true;
     });
     this.arcs = this.arcs.filter(arc => {
-      arc.age += dt;
+      if (arc.fresh) arc.fresh = false;
+      else arc.age += dt;
       if (arc.age >= arc.life) { this.removeArc(arc); return false; }
       const fade = 1 - arc.age / arc.life;
       const flicker = .65 + .35 * Math.sin(arc.age * 160);
@@ -629,35 +723,22 @@ export class CombatEffects {
       arc.coreMat.opacity = .95 * fade * flicker;
       return true;
     });
-    if (this.fallenPieces.length) {
+    if (dt && this.fallenPieces.length) {
       const dirty = new Set();
       this.fallenPieces = this.fallenPieces.filter(p => {
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.z += p.vz * dt;
-        p.vy -= 15 * dt;
-        p.ax += p.spin * dt;
-        p.ay += p.spin * .7 * dt;
-        p.az += p.spin * .9 * dt;
+        // Include long frames at 4x speed without skipping a ground impact.
+        const steps = Math.ceil(dt * 60);
+        for (let i = 0; i < steps && p.moving; i++) this.advancePart(p, dt / steps);
         if (p.bounces === 2 && Math.random() < .45) {
           this.emit('spark', { x: p.x, y: p.y, z: p.z }, { size: .12, stretch: 2.2, life: .16, color: 0xffd878 });
         }
-        const floor = surfaceY(p.x, p.z) + p.sy * .5;
-        if (p.y <= floor) {
-          p.y = floor;
-          if (p.bounces > 0 && Math.abs(p.vy) > .6) {
-            p.vy = -p.vy * .36;
-            p.vx *= .55;
-            p.vz *= .55;
-            p.spin *= .55;
-            p.bounces--;
-            this.emit('dust', { x: p.x, y: floor + .05, z: p.z }, { size: Math.max(.22, p.sx * .75), life: .4, vy: .3, color: 0x7e765c });
-            this.emit('spark', { x: p.x, y: floor + .05, z: p.z }, { size: .06, life: .22, vy: random(.8, 2), vx: random(-1, 1), vz: random(-1, 1), gravity: 12, color: 0xffd47a });
-          } else {
-            p.moving = false;
-            p.ax = (Math.random() - .5) * .2;
-            p.az = (Math.random() - .5) * .2;
+        if (p.shape === 'section') {
+          if (!p.moving) this.settleSection(p);
+          else {
+            p.mesh.position.set(p.x, p.y, p.z);
+            p.mesh.rotation.set(p.ax, p.ay, p.az, 'YXZ');
           }
+          return p.moving;
         }
         this.transform.position.set(p.x, p.y, p.z);
         this.transform.rotation.set(p.ax, p.ay, p.az);
@@ -730,6 +811,8 @@ export class CombatEffects {
     for (const p of this.projectiles) this.removeProjectile(p);
     for (const r of this.remains) this.removeRemains(r);
     this.projectiles = []; this.remains = []; this.shake = 0; this.demolitionShake = 0;
+    for (const piece of this.sections) this.removeSection(piece);
+    this.sections = [];
     this.fallenPieces = [];
     for (const pool of Object.values(this.fallenBatches)) {
       pool.cursor = 0; pool.mesh.count = 0; pool.mesh.instanceMatrix.needsUpdate = true;
@@ -743,6 +826,7 @@ export class CombatEffects {
     for (const pool of Object.values(this.fallenBatches)) {
       this.scene.remove(pool.mesh); pool.mesh.dispose(); pool.mesh.geometry.dispose();
     }
+    this.sectionMaterial.dispose();
     this.fallenMaterial.dispose();
     this.fallenMap.dispose();
     this.fallenBump.dispose();

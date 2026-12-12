@@ -485,7 +485,7 @@ function refresh() {
     $('restart').focus();
   }
 }
-function beginDamageShowcase() {
+function beginDamageShowcase(mainBuildings) {
   game?.free();
   game = null;
   demo = true;
@@ -498,56 +498,17 @@ function beginDamageShowcase() {
   $('app').classList.remove('standard-mode');
   $('pause-screen').hidden = true;
   $('game-over').classList.add('hidden');
-  $('spectator-note').hidden = false;
-  $('match-label').textContent = 'DAMAGE SHOWCASE · CLOSE-UP';
+  $('spectator-note').hidden = true;
+  $('match-label').textContent = mainBuildings ? 'BUILDINGS · BATTLE DAMAGE' : 'DAMAGE SHOWCASE · CLOSE-UP';
   if (!renderer) renderer = new BattlefieldRenderer($('scene'), onSelect, cancelTraining, ejectGarrisoned, audio);
   renderer.reset();
-  renderer.setView('map');
-  renderer.zoom = .38;
+  renderer.setView('map', mainBuildings ? 40 : 30);
+  renderer.zoom = mainBuildings ? .43 : .38;
   renderer.resize();
-  const cols = [
-    { x: -12, fraction: 1.0 },
-    { x: -4, fraction: .70 },
-    { x: 4, fraction: .45 },
-    { x: 12, fraction: .20 },
-  ];
-  const unitRows = [
-    { kind: 'tank', max_hp: 280, z: -10.5 },
-    { kind: 'collector', max_hp: 220, z: -6.0 },
-    { kind: 'demolition', max_hp: 140, z: -1.5 },
-    { kind: 'soldier', max_hp: 100, z: 7.0 },
-    { kind: 'rocket', max_hp: 80, z: 10.6 },
-  ];
-  let nextId = 1;
-  const units = [], buildings = [], targets = [];
-  for (const row of unitRows) {
-    for (const col of cols) {
-      const id = nextId++;
-      const u = {
-        id, team: 'player', kind: row.kind, state: 'gather',
-        x: col.x - .18, z: row.z - .24, baseX: col.x, baseZ: row.z,
-        hp: row.max_hp, max_hp: row.max_hp, cargo: row.kind === 'collector' ? 65 : 0,
-        unload_progress: 0, targetFraction: col.fraction,
-      };
-      units.push(u);
-      if (col.fraction < 1) targets.push({ item: u, isUnit: true });
-    }
-  }
-  for (const col of cols) {
-    const id = nextId++;
-    const b = {
-      id, team: 'player', kind: 'emplacement',
-      x: col.x, z: 3.0, hp: 450, max_hp: 450,
-      construction_time: 0, construction_remaining: 0, facing: -.55,
-      targetFraction: col.fraction,
-    };
-    buildings.push(b);
-    if (col.fraction < 1) targets.push({ item: b, isUnit: false });
-  }
+  const { units, buildings, targets } = mainBuildings ? buildingShowcase() : unitShowcase();
   showcase = {
     time: 0,
     turned: false,
-    struck: false,
     nextShotId: 1,
     targets,
     snapshot: {
@@ -570,6 +531,62 @@ function beginDamageShowcase() {
   snapshot = showcase.snapshot;
   renderer.update(showcase.snapshot, selected);
 }
+function unitShowcase() {
+  const cols = [
+    { x: -12, fraction: 1.0 },
+    { x: -4, fraction: .70 },
+    { x: 4, fraction: .45 },
+    { x: 12, fraction: .20 },
+  ];
+  const unitRows = [
+    { kind: 'tank', max_hp: 280, z: -10.5 },
+    { kind: 'collector', max_hp: 220, z: -6.0 },
+    { kind: 'demolition', max_hp: 140, z: -1.5 },
+    { kind: 'soldier', max_hp: 100, z: 7.0 },
+    { kind: 'rocket', max_hp: 80, z: 10.6 },
+  ];
+  let nextId = 1;
+  const units = [], buildings = [], targets = [];
+  for (const row of unitRows) {
+    for (const col of cols) {
+      const id = nextId++;
+      const u = {
+        id, team: 'player', kind: row.kind, state: 'gather',
+        x: col.x - .18, z: row.z - .24, baseX: col.x, baseZ: row.z,
+        hp: row.max_hp, max_hp: row.max_hp, cargo: row.kind === 'collector' ? 65 : 0,
+        unload_progress: 0,
+      };
+      units.push(u);
+      if (col.fraction < 1) targets.push({ item: u, isUnit: true, at: .25, health: col.fraction });
+    }
+  }
+  for (const col of cols) {
+    const id = nextId++;
+    const b = {
+      id, team: 'player', kind: 'emplacement',
+      x: col.x, z: 3.0, hp: 450, max_hp: 450,
+      construction_time: 0, construction_remaining: 0, facing: -.55,
+    };
+    buildings.push(b);
+    if (col.fraction < 1) targets.push({ item: b, isUnit: false, at: .25, health: col.fraction });
+  }
+  return { units, buildings, targets };
+}
+function buildingShowcase() {
+  const buildings = [], targets = [];
+  for (const [row, fraction] of [1, .45, .2].entries()) {
+    for (const [col, kind] of ['barracks', 'factory', 'command', 'refinery'].entries()) {
+      const item = { id: buildings.length + 1, team: row === 1 ? 'enemy' : 'player', kind,
+        x: (col - 1.5) * 9.5, z: (row - 1) * 13 + 2, hp: 100, max_hp: 100,
+        construction_time: 0, construction_remaining: 0 };
+      buildings.push(item);
+      for (const [step, health] of [.91, .78, .62, .45, .34, .2].entries()) {
+        if (health >= fraction) targets.push({ item, isUnit: false, at: .65 + step * .7, health });
+      }
+    }
+  }
+  return { units: [], buildings, targets };
+}
 function stepShowcase(dt) {
   showcase.time += dt;
   const snap = showcase.snapshot;
@@ -579,25 +596,25 @@ function stepShowcase(dt) {
     showcase.turned = true;
     for (const u of snap.units) { u.x = u.baseX; u.z = u.baseZ; }
   }
-  if (!showcase.struck && showcase.time >= .25) {
-    showcase.struck = true;
-    for (const { item, isUnit } of showcase.targets) {
-      item.hp = item.max_hp * item.targetFraction;
-      snap.shots.push({
-        id: showcase.nextShotId++,
-        source_id: 999,
-        source_is_unit: true,
-        target_id: item.id,
-        target_is_unit: isUnit,
-        kind: 'tank',
-        x: item.x - 10,
-        source_y: 1.5,
-        z: item.z + 8,
-        target_x: item.x,
-        target_y: 1.2,
-        target_z: item.z,
-      });
-    }
+  for (const target of showcase.targets) {
+    if (target.struck || showcase.time < target.at) continue;
+    target.struck = true;
+    const { item, isUnit } = target;
+    item.hp = item.max_hp * target.health;
+    snap.shots.push({
+      id: showcase.nextShotId++,
+      source_id: 999,
+      source_is_unit: true,
+      target_id: item.id,
+      target_is_unit: isUnit,
+      kind: 'tank',
+      x: item.x - 10,
+      source_y: 1.5,
+      z: item.z + 8,
+      target_x: item.x,
+      target_y: 1.2,
+      target_z: item.z,
+    });
   }
   renderer.update(snap, selected);
 }
@@ -690,7 +707,8 @@ async function start() {
     $('start-game').disabled = false;
     $('start-demo').disabled = false;
     $('menu-status').textContent = 'READY FOR COMMAND';
-    if (new URLSearchParams(location.search).get('showcase') === 'damage') beginDamageShowcase();
+    const preview = new URLSearchParams(location.search).get('showcase');
+    if (preview === 'damage' || preview === 'buildings') beginDamageShowcase(preview === 'buildings');
     requestAnimationFrame(frame);
   } catch (error) {
     console.error(error);

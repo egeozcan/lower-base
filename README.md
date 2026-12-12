@@ -92,6 +92,16 @@ Run `node --test scripts/test-*.mjs` after a local build. For a visual check,
 start a Deathmatch, switch to **Base**, select **½×** speed and send the
 starting squad. Open [the damage showcase](http://localhost:8000/?showcase=damage)
 to compare healthy, wounded, Damaged and Critical units side by side.
+The [building showcase](http://localhost:8000/?showcase=buildings) shows the
+four main buildings intact in the top row. The next two rows take successive
+hits until they reach Damaged and Critical. Reload to replay the sequence.
+
+The Barracks has a helmet painted between the dormitory roofs and a narrow
+footpath. Look for the truck and gear, yellow crane and twin tracks at the
+Factory. Lane lights run toward the field when units deploy, including
+garrison releases. Ordinary production still places units on the rally grid.
+The Command Center has a dish above the control room. The striped stack,
+storage tanks and open ore hopper mark the Refinery.
 
 ## Unit navigation
 
@@ -201,7 +211,7 @@ Hard releases rockets behind a tank screen, when it intercepts a wave with a
 truck, and when a truck counts the fire it would take on the way to a target
 (at its present speed, although further hits slow it down).
 
-The renderer draws damage in two modules:
+The browser renders battle damage as follows.
 
 - `web/damage.js` opens a wound on a model for each step of health it loses,
   at a corner or edge facing the last attacker (each shot event names its
@@ -212,6 +222,12 @@ The renderer draws damage in two modules:
   bandages, splints, and crutches while losing headgear and gear, and smoke and
   fire rise from the newest wounds. A model's meshes and materials are
   untouched until its first wound.
+- `web/facilities.js` groups exterior assemblies before the renderer batches
+  their geometry by material. When a section tears off, its triangles tumble
+  and settle as one piece. The renderer retains up to 24 sections (12 on
+  small screens). At half health a switchgear cover comes off, exposing
+  two contacts that arc as the roof buckles. At a quarter health a fire
+  breaks out. Reduced motion skips the flight and electrical flashes.
 - `web/terrain-damage.js` keeps terrain-conforming burn marks, compound
   craters, and ballistic ejecta clods in instanced draws with fixed budgets.
   Marks drape across soil, asphalt, and concrete aprons, glow with cooling
