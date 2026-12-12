@@ -169,6 +169,9 @@ pub(super) struct HardCommander {
     aggression: f32,
     economy: usize,
     pub(super) opening: StandardOpening,
+    // Only the native Standard duel opts a side into the 50fa842 opening.
+    #[cfg(any(test, feature = "ai-bench"))]
+    pub(super) legacy_standard: bool,
     // Opening pressure earns a short recovery window before a counterattack.
     rush_recovery_until: f32,
     pub(super) plans: [u32; 6],
@@ -197,6 +200,8 @@ impl HardCommander {
             aggression: 0.0,
             economy: 2,
             opening,
+            #[cfg(any(test, feature = "ai-bench"))]
+            legacy_standard: false,
             rush_recovery_until: 0.0,
             plans: [0; 6],
         };
@@ -212,6 +217,15 @@ impl HardCommander {
 }
 
 impl Game {
+    fn pad_exposed(&self, pad: &DefenseSlot) -> bool {
+        self.units.iter().any(|u| {
+            u.team != pad.team
+                && u.on_field()
+                && u.kind != UnitKind::Collector
+                && distance_sq(pad.x, pad.z, u.x, u.z) < 18.0_f32.powi(2)
+        })
+    }
+
     /// Buy a gun on a free pad once the visible opposing army is worth a real
     /// assault. Rifle-dominated attacks are left to the field army, and armor
     /// is never matched by a gun while our own tanks already equal theirs.
@@ -266,12 +280,7 @@ impl Game {
                         .buildings
                         .iter()
                         .any(|b| b.team == team && b.hp > 0.0 && b.defense_slot == Some(p.slot))
-                    && !self.units.iter().any(|u| {
-                        u.team != team
-                            && u.on_field()
-                            && u.kind != UnitKind::Collector
-                            && distance_sq(p.x, p.z, u.x, u.z) < 18.0_f32.powi(2)
-                    })
+                    && !self.pad_exposed(p)
             })
             .copied();
         let Some(pad) = pad else { return };
@@ -280,29 +289,106 @@ impl Game {
         }
     }
 
+    // Limit opening commitments so a prolonged standoff cannot indefinitely
+    // divert the factory budget. Once it is online the regular plans take over.
+    fn standard_opening(&self, team: Team) -> bool {
+        #[cfg(any(test, feature = "ai-bench"))]
+        if self.hard_commanders[usize::from(team == Team::Enemy)].legacy_standard {
+            return false;
+        }
+        self.game_mode == GameMode::Standard
+            && self.difficulty == Difficulty::Hard
+            && self.time < 70.0
+            && self.alive_building(team, BuildingKind::Command)
+            && !self.alive_building(team, BuildingKind::Factory)
+    }
+
+    /// Prepare a threatened pad and decide whether to defer the next site
+    /// purchase (and its credit reserve) for this decision.
+    pub(super) fn prepare_standard_opening(&mut self, team: Team) -> bool {
+        if !self.standard_opening(team) || self.standing(team, BuildingKind::Factory) {
+            return false;
+        }
+        let opponent = team.opponent();
+        let economy_first = self.hard_commanders[usize::from(team == Team::Enemy)].opening
+            != StandardOpening::BarracksPressure;
+        // A refinery locks the command center for 20s. Give an economic
+        // opening up to three decisions to spot a barracks going up first.
+        if economy_first
+            && self.time < 1.5
+            && !self
+                .buildings
+                .iter()
+                .any(|b| b.team == opponent && b.kind != BuildingKind::Command)
+        {
+            return true;
+        }
+
+        let rifle = UnitKind::Soldier.cost();
+        let threat: f32 = self
+            .units
+            .iter()
+            .filter(|u| u.team == opponent && u.on_field() && u.kind != UnitKind::Collector)
+            .map(|u| u.kind.cost())
+            .sum();
+        let own = self.own_combat_value(team);
+        let barracks = self.alive_building(team, BuildingKind::Barracks);
+        let rush = self.standing(opponent, BuildingKind::Barracks)
+            && !self.standing(opponent, BuildingKind::Refinery);
+        // Cover the first collector before the barracks can field defenders.
+        // A growing army with no mining investment can justify both pads.
+        if (threat > 0.0 && !barracks && !self.standing(team, BuildingKind::Emplacement))
+            || threat >= own + 4.0 * rifle
+            || (rush && threat >= 4.0 * rifle)
+        {
+            if let Some(pad) = self.choose_pad_slot(team, BuildingKind::Emplacement) {
+                if !self.pad_exposed(&pad) {
+                    self.build_emplacement_for(team, pad.slot);
+                }
+            }
+        }
+        if !barracks {
+            return false;
+        }
+        if !self.standing(team, BuildingKind::Refinery) {
+            // We switched to barracks in response to theirs. Match a sustained
+            // rush, but resume construction as soon as they invest in income.
+            return economy_first && rush && own < 16.0 * rifle;
+        }
+        // Count our own queued troops. Match a massing army with a small
+        // lead, save behind a screen against a defended base, or fund a full
+        // assault with reinforcements while their base is still exposed.
+        let budget = if threat >= 7.0 * rifle {
+            threat + 2.0 * rifle
+        } else if threat >= 4.0 * rifle || self.standing(opponent, BuildingKind::Emplacement) {
+            5.0 * rifle
+        } else {
+            12.0 * rifle
+        };
+        own < budget
+    }
+
     pub(super) fn ai_site_order(&self, team: Team) -> [BuildingKind; 3] {
         if self.difficulty != Difficulty::Hard {
             return BuildingKind::SITE_STRUCTURES;
         }
-        let enemy_depot = self
-            .buildings
-            .iter()
-            .any(|b| b.team != team && b.hp > 0.0 && b.kind == BuildingKind::OreDepot);
-        if enemy_depot && !self.standing(team, BuildingKind::Barracks) {
-            return [
+        let opponent = team.opponent();
+        let index = usize::from(team == Team::Enemy);
+        let counter_opening = !self.standing(team, BuildingKind::Barracks)
+            && (self.standing(opponent, BuildingKind::OreDepot)
+                || (self.standard_opening(team)
+                    && !self.standing(team, BuildingKind::Refinery)
+                    && self.standing(opponent, BuildingKind::Barracks)));
+        if counter_opening
+            || self.hard_commanders[index].opening == StandardOpening::BarracksPressure
+        {
+            [
                 BuildingKind::Barracks,
                 BuildingKind::Refinery,
                 BuildingKind::Factory,
-            ];
-        }
-        let index = if team == Team::Player { 0 } else { 1 };
-        match self.hard_commanders[index].opening {
-            StandardOpening::BarracksPressure => [
-                BuildingKind::Barracks,
-                BuildingKind::Refinery,
-                BuildingKind::Factory,
-            ],
-            StandardOpening::Balanced | StandardOpening::DepotBoom => BuildingKind::SITE_STRUCTURES,
+            ]
+        } else {
+            BuildingKind::SITE_STRUCTURES
         }
     }
 
@@ -831,6 +917,7 @@ impl Game {
                 }
             }
         }
+        let opening = self.standard_opening(team);
         let pressure = incoming.power_against(&local);
         let defense = local.power_against(&incoming);
         let threatened = pressure > 0.0 || incoming_trucks > 0;
@@ -1043,17 +1130,25 @@ impl Game {
             && self.alive_building(team, BuildingKind::Command)
             && !(self.hard_commanders[index].opening == StandardOpening::BarracksPressure
                 && self.time < 50.0);
-        let launch = !retreat
-            && (!recovering_rush || !can_rebuild)
-            && offensive_reserves > 0
-            && ((!tech_holding && threatened && advantage > 1.25 + aggression * 0.2)
-                || (threatened && defending_contact)
-                || !can_rebuild
-                || (!tech_holding
+        // A handful of unsupported infantry cannot sustain a siege. Group
+        // the first wave, then reinforce a winning push without waiting for
+        // another full wave. Contest a rush locally while we can meet it.
+        let attack = if opening {
+            (threatened && incoming.count[0] >= 4.0 && defense >= pressure * 0.85)
+                || (!threatened
                     && wave <= 0.0
-                    && ((offensive_reserves >= group_size
-                        && advantage > 1.25 + aggression * 0.2)
-                        || (attackers >= 3 && offensive_reserves >= 1 && advantage > 1.2)
+                    && ((attackers >= 3 && advantage > 1.15)
+                        || (offensive_reserves >= 9 && advantage > 1.4)
+                        || (enemy_production == 0
+                            && !self.standing(team.opponent(), BuildingKind::Emplacement)
+                            && offensive_reserves >= 4
+                            && advantage > 1.2)))
+        } else {
+            !tech_holding
+                && ((threatened && advantage > 1.25 + aggression * 0.2)
+                    || (wave <= 0.0
+                        && ((offensive_reserves >= group_size && advantage > 1.25 + aggression * 0.2)
+                        || (attackers >= 3 && advantage > 1.2)
                         || (advantage > 1.6 && offensive_reserves >= 3)
                         || (wave < -24.0 && advantage > 1.15)
                         || (!threatened
@@ -1066,7 +1161,12 @@ impl Game {
                         || (!threatened
                             && wave < -(18.0 + aggression * 12.0)
                             && offensive_reserves >= group_size.max(6)
-                            && advantage > 0.85))));
+                            && advantage > 0.85))))
+        };
+        let launch = !retreat
+            && (!recovering_rush || !can_rebuild)
+            && offensive_reserves > 0
+            && (!can_rebuild || (threatened && defending_contact) || attack);
         // Delay rocket-heavy waves against an armored firing line. A lone
         // support rocket in a mixed assault does not need formation management.
         let screen_rockets = opposing.count[2] >= 3.0
@@ -1233,16 +1333,29 @@ impl Game {
             }
         }
 
+        // Keep one infantry unit waiting to avoid gaps between decisions.
+        // Against a barracks alone, conserve credits for rifles. Restore
+        // rocket scoring as soon as we see a factory or surviving armor.
+        let rifles_only = opening
+            && opposing.count[2] == 0.0
+            && trucks == 0
+            && self.standing(team.opponent(), BuildingKind::Barracks)
+            && !self.standing(team.opponent(), BuildingKind::Factory);
         // Score marginal power with a composition target. Pure health/DPS
         // optimization undervalues the first few rockets against armored armies.
         for _ in 0..2 {
             let base_power = own.power_against(&opposing) / opposing.power_against(&own).max(1.0);
             let mut choices = Vec::new();
             for (i, kind) in COMBAT_KINDS.into_iter().enumerate() {
-                if !self.alive_building(team, kind.production_building())
-                    || !self
-                        .production_queue(team, kind.production_building())
-                        .is_empty()
+                let building = kind.production_building();
+                let depth = if opening && building == BuildingKind::Barracks {
+                    2
+                } else {
+                    1
+                };
+                if !self.alive_building(team, building)
+                    || self.production_queue(team, building).len() >= depth
+                    || (rifles_only && kind == UnitKind::Rocket)
                 {
                     continue;
                 }

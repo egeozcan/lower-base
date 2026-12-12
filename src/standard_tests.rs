@@ -245,3 +245,121 @@ fn every_difficulty_builds_its_base_in_order_and_plays_on() {
         "Hard should vary its Standard build order across seeds: {hard_orders:?}"
     );
 }
+
+#[test]
+fn hard_reconsiders_an_economic_opening_when_a_barracks_appears() {
+    for first in [BuildingKind::Refinery, BuildingKind::Barracks] {
+        let mut game = Game::with_options(0, Difficulty::Hard, GameMode::Standard);
+        game.hard_commanders[1].opening = ai::StandardOpening::Balanced;
+        run(&mut game, 0.25);
+        assert!(game.construct_for(Team::Player, first));
+        run(&mut game, 0.5);
+        assert_eq!(structures(&game, Team::Enemy), [first]);
+    }
+}
+
+#[test]
+fn hard_covers_the_first_collector_only_for_visible_troops() {
+    let mut game = Game::with_options(0, Difficulty::Hard, GameMode::Standard);
+    game.ai_decision_timer = f32::INFINITY;
+    assert!(game.construct_for(Team::Enemy, BuildingKind::Refinery));
+    assert!(game.construct_for(Team::Player, BuildingKind::Barracks));
+    run(&mut game, 16.0);
+    game.set_team_mode(Team::Player, Mode::Retreat);
+    game.spawn(Team::Player, UnitKind::Soldier);
+    game.queue_unit(Team::Player, UnitKind::Soldier);
+    let credits = game.ai_credits;
+    game.ai_decide_for(Team::Enemy);
+    assert!(!game.standing(Team::Enemy, BuildingKind::Emplacement));
+    assert_eq!(game.ai_credits, credits);
+
+    game.set_team_mode(Team::Player, Mode::Gather);
+    game.ai_decide_for(Team::Enemy);
+    assert!(game.standing(Team::Enemy, BuildingKind::Emplacement));
+    assert_eq!(game.ai_credits, credits - EMPLACEMENT_COST);
+}
+
+#[test]
+fn hard_spends_the_factory_budget_on_an_opening_or_a_growing_threat() {
+    for (opponents, gun, expect_factory) in [
+        (0, false, false), // Press an exposed base.
+        (0, true, true),   // Stop buying assault troops into a gun.
+        (4, false, true),  // A small screen is enough at parity.
+        (7, false, false), // Match the buildup before it crosses midfield.
+    ] {
+        let mut game = Game::with_options(0, Difficulty::Hard, GameMode::Standard);
+        game.ai_decision_timer = f32::INFINITY;
+        for team in [Team::Enemy, Team::Player] {
+            assert!(game.construct_for(team, BuildingKind::Refinery));
+        }
+        run(&mut game, 21.0);
+        for team in [Team::Enemy, Team::Player] {
+            assert!(game.construct_for(team, BuildingKind::Barracks));
+        }
+        run(&mut game, 16.0);
+        if gun {
+            game.build_pad("emplacement");
+        }
+        for _ in 0..5 {
+            game.spawn(Team::Enemy, UnitKind::Soldier);
+        }
+        for _ in 0..opponents {
+            game.spawn(Team::Player, UnitKind::Soldier);
+        }
+        game.ai_credits = BuildingKind::Factory.cost();
+        game.ai_decide_for(Team::Enemy);
+        assert_eq!(
+            game.standing(Team::Enemy, BuildingKind::Factory),
+            expect_factory
+        );
+        if expect_factory {
+            assert!(game.enemy_barracks_queue.is_empty());
+            assert_eq!(game.ai_credits, 0.0);
+        } else {
+            assert_eq!(game.enemy_barracks_queue, [UnitKind::Soldier; 2]);
+            assert_eq!(
+                game.ai_credits,
+                BuildingKind::Factory.cost() - 2.0 * UnitKind::Soldier.cost()
+            );
+        }
+    }
+}
+
+#[test]
+fn hard_groups_its_first_wave_and_attacks_before_the_factory() {
+    let mut game = Game::with_options(0, Difficulty::Hard, GameMode::Standard);
+    game.construct("barracks");
+    let mut largest_reserve = 0;
+    for _ in 0..(45 * 20) {
+        game.update(0.05);
+        let count = |state| {
+            game.units
+                .iter()
+                .filter(|u| {
+                    u.team == Team::Enemy && u.kind == UnitKind::Soldier && u.state == state
+                })
+                .count()
+        };
+        let attacking = count(UnitState::Attack);
+        if attacking > 0 {
+            assert!(largest_reserve >= 5, "sent the first few troops alone");
+            assert!(attacking >= largest_reserve, "split the opening wave");
+            assert!(!game.standing(Team::Enemy, BuildingKind::Factory));
+            return;
+        }
+        largest_reserve = largest_reserve.max(count(UnitState::Gather));
+    }
+    panic!("missed the opportunity to attack an undefended barracks");
+}
+
+#[test]
+fn hard_wins_at_least_nine_of_ten_standard_duels_against_the_previous_opening() {
+    let mut wins = 0;
+    for seed in 0..5 {
+        for team in [Team::Player, Team::Enemy] {
+            let game = standard_benchmark::duel(seed, team, 600.0);
+            wins += usize::from(game.hard_won == Some(true));
+        }
+    }
+    assert!(wins >= 9, "won {wins} of 10 Standard duels");
+}

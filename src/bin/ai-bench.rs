@@ -5,13 +5,13 @@ use lower_base::simulation::{
 use serde::Serialize;
 
 #[derive(Serialize)]
-struct Summary {
+struct Summary<T> {
     wins: usize,
     losses: usize,
     draws: usize,
     games: usize,
     win_rate: f32,
-    results: Vec<lower_base::simulation::ai_benchmark::MatchResult>,
+    results: Vec<T>,
 }
 
 fn main() {
@@ -69,12 +69,12 @@ fn main() {
         println!("{}", serde_json::to_string_pretty(&runs).unwrap());
         return;
     }
+    let number = |i: usize, default: u32| -> u32 {
+        args.get(i)
+            .map(|s| s.parse().expect("expected an unsigned integer"))
+            .unwrap_or(default)
+    };
     if args.first().is_some_and(|arg| arg == "--depot") {
-        let number = |i: usize, default: u32| -> u32 {
-            args.get(i)
-                .map(|s| s.parse().expect("expected an unsigned integer"))
-                .unwrap_or(default)
-        };
         let count = number(1, 16);
         let first = number(2, 0);
         let seconds = number(3, 360) as f32;
@@ -135,11 +135,6 @@ fn main() {
             Some("deathmatch") => lower_base::simulation::GameMode::Deathmatch,
             _ => panic!("--game-mode takes standard or deathmatch"),
         };
-        let number = |i: usize, default: u32| -> u32 {
-            args.get(i)
-                .map(|s| s.parse().expect("expected an unsigned integer"))
-                .unwrap_or(default)
-        };
         let count = number(2, 8);
         let first = number(3, 0);
         let seconds = number(4, 600) as f32;
@@ -158,21 +153,33 @@ fn main() {
         return;
     }
     if args.iter().any(|arg| arg == "--help") {
-        println!("ai-bench [seed-count=12] [first-seed=0] [max-seconds=360] [standard|rush|balanced|stock|player-armor|interception|mixed-wave|tank-opening|all]\nstock: five original scenarios; player-armor: three recordings and four automated tank strategies; interception: an unopposed infantry wave; mixed-wave: two recordings and three mixed-army attacks; tank-opening: a recording and three armor-first infantry rushes; all: all twenty-two scenarios.\nai-bench --balance runs 72 equal-credit counter battles.\nai-bench --traffic measures collector deliveries and group movement under traffic.\nai-bench --trucks scores demolition-truck strikes and line defenses.\nai-bench --defense runs gun-backed defender duels against equal mirror armies.\nai-bench --game-mode standard|deathmatch [seed-count=8] [first-seed=0] [max-seconds=600] runs mirror demos at each difficulty.\nAll other runs use Deathmatch.\nPrints JSON; timeouts count as draws.");
+        println!("ai-bench [seed-count=12] [first-seed=0] [max-seconds=360] [standard|rush|balanced|stock|player-armor|interception|mixed-wave|tank-opening|all]\nstock: five original scenarios; player-armor: three recordings and four automated tank strategies; interception: an unopposed infantry wave; mixed-wave: two recordings and three mixed-army attacks; tank-opening: a recording and three armor-first infantry rushes; all: all twenty-two scenarios.\nai-bench --balance runs 72 equal-credit counter battles.\nai-bench --traffic measures collector deliveries and group movement under traffic.\nai-bench --trucks scores demolition-truck strikes and line defenses.\nai-bench --defense runs gun-backed defender duels against equal mirror armies.\nai-bench --game-mode standard|deathmatch [seed-count=8] [first-seed=0] [max-seconds=600] runs mirror demos at each difficulty.\nai-bench --standard-duel [seed-count=12] [first-seed=0] [max-seconds=600] pairs Standard Hard against its previous version on both sides.\nAll other runs use Deathmatch.\nPrints JSON; timeouts count as draws.");
         return;
     }
-    let number = |i: usize, default: u32| -> u32 {
-        args.get(i)
-            .map(|s| s.parse().expect("expected an unsigned integer"))
-            .unwrap_or(default)
-    };
-    let count = number(0, 12);
-    let first = number(1, 0);
-    let seconds = number(2, 360);
+    let duel = args.first().is_some_and(|arg| arg == "--standard-duel");
+    let offset = usize::from(duel);
+    let count = number(offset, 12);
+    let first = number(offset + 1, 0);
+    let seconds = number(offset + 2, if duel { 600 } else { 360 });
     assert!(
         count > 0 && seconds > 0,
         "seed count and duration must be positive"
     );
+    let seeds = first..first.checked_add(count).expect("seed range overflow");
+    if duel {
+        let mut results = Vec::new();
+        for seed in seeds {
+            for team in [Team::Player, Team::Enemy] {
+                results.push(lower_base::simulation::standard_benchmark::duel(
+                    seed,
+                    team,
+                    seconds as f32,
+                ));
+            }
+        }
+        print_summary(results, |r| r.hard_won);
+        return;
+    }
     let scenarios = match args.get(3).map(String::as_str).unwrap_or("standard") {
         "standard" => &Scenario::ALL[..1],
         "rush" => &Scenario::ALL[4..5],
@@ -188,7 +195,7 @@ fn main() {
         ),
     };
     let mut results = Vec::new();
-    for seed in first..first.checked_add(count).expect("seed range overflow") {
+    for seed in seeds {
         for &scenario in scenarios {
             for team in [Team::Player, Team::Enemy] {
                 let result = play(seed, team, scenario, seconds as f32);
@@ -205,8 +212,12 @@ fn main() {
             }
         }
     }
-    let wins = results.iter().filter(|r| r.hard_won == Some(true)).count();
-    let losses = results.iter().filter(|r| r.hard_won == Some(false)).count();
+    print_summary(results, |r| r.hard_won);
+}
+
+fn print_summary<T: Serialize>(results: Vec<T>, outcome: impl Fn(&T) -> Option<bool>) {
+    let wins = results.iter().filter(|r| outcome(r) == Some(true)).count();
+    let losses = results.iter().filter(|r| outcome(r) == Some(false)).count();
     println!(
         "{}",
         serde_json::to_string_pretty(&Summary {

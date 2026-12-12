@@ -41,7 +41,7 @@ that counter the enemy force protected by a mixed army.
   - Structures appear at full health and can be attacked while under construction, but produce nothing and accept no ore until finished.
   - Every finished refinery, including a rebuilt one, comes with one ore collector that starts mining immediately. More collectors come from the factory while a refinery stands (in both modes).
   - Destroyed structures can be rebuilt for full cost while the command center stands. Without it, surviving buildings keep producing, but nothing new can be constructed. Empty sites do not count toward victory.
-  - Easy and Medium build refinery, barracks, then factory, rebuilding losses in that order; Hard adapts its Standard opening between balanced tech, forward-depot boom (building an early Forward Ore Depot when safe), and barracks-first pressure, while releasing site reserves during emergency defense.
+  - Easy and Medium build refinery, barracks, then factory and rebuild losses in that order. Hard can switch to barracks if it spots yours early, protect its first collector with a gun, or delay its factory to field a larger infantry wave. Against a defended base it saves for a factory unless your army keeps growing.
 
 All difficulties play fairly: both sides start with the same credits and passive income for the chosen mode, and have a 2,000-credit cap. Unit costs, build times, movement, combat, mining, and queue limits are identical. The whole battlefield is visible to both sides; AI decisions cannot inspect opposing production queues or sheltered units. Difficulty changes the commander's decisions, never its resources or unit stats. The selected difficulty applies to demos and rematches too.
 
@@ -327,8 +327,9 @@ into the published game.
 
 ## AI simulation benchmark
 
-The native tournament harness runs Hard against frozen stock Hard and scripted
-player strategies. The stock implementation comes from commit `91110ae`. The stock force estimator is
+The native tournament harness compares Standard Hard with its previous opening
+and tests Deathmatch Hard against frozen stock Hard and scripted player
+strategies. The Deathmatch stock implementation comes from commit `91110ae`. The stock force estimator is
 preserved too, so future scoring changes cannot silently strengthen the baseline.
 Neither the frozen opponent nor the harness is included in normal WebAssembly builds.
 
@@ -357,16 +358,35 @@ cargo run --release --features ai-bench --bin ai-bench -- --trucks
 # Gun-backed defender duels against equal mirror armies, commanders disabled.
 cargo run --release --features ai-bench --bin ai-bench -- --defense
 
-# Mirror demos at each difficulty in either game mode: outcome (mirrors
-# should not favor a side), plus base completion time and rebuilds in
-# Standard (seed count, first seed, time limit). Every other benchmark runs
-# Deathmatch, so earlier reports stay comparable.
+# Standard Hard against its previous opening, both sides on each map.
+# Arguments give seed count, first seed and time limit in seconds.
+cargo run --release --features ai-bench --bin ai-bench -- --standard-duel 512 81000 600 > standard.json
+
+# Mirror demos at each difficulty in either mode, including base completion
+# time and rebuilds in Standard.
 cargo run --release --features ai-bench --bin ai-bench -- --game-mode standard 8 0 600
 cargo run --release --features ai-bench --bin ai-bench -- --game-mode deathmatch 8 0 600
 
 # Optional per-side army, economy, queue and strategy traces go to stderr.
 AI_BENCH_TRACE=1 cargo run --release --features ai-bench --bin ai-bench -- 1 26 180 all
 ```
+
+### Standard Hard duels
+
+`--standard-duel` runs a real Standard demo with the opening changes disabled
+for one commander, restoring its decisions from `50fa842`. Both sides share the
+same simulation, decision interval, income and visibility rules. Each map runs
+twice with the new commander on opposite sides. The JSON reports its side,
+both planned openings, elapsed time and result. A timeout counts as a draw and
+stays in the denominator of the win rate.
+
+On held-out seeds **81000–81511**, the new commander won **1,024 of 1,024**
+games at a 600-second limit, averaging 84.9 seconds. It faced 345 balanced,
+355 forward-depot and 324 barracks-first openings. This measures the matchup
+against that specific commander. A player can still punish an economic opening
+with a sustained infantry rush.
+
+### Deathmatch scenarios
 
 JSON on stdout records every seed, side, scenario, actual win/loss or timeout,
 match duration, surviving army value, plan selections, and what Hard's truck

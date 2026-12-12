@@ -93,6 +93,15 @@ pub enum Team {
     Enemy,
 }
 
+impl Team {
+    fn opponent(self) -> Self {
+        match self {
+            Self::Player => Self::Enemy,
+            Self::Enemy => Self::Player,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Difficulty {
@@ -1410,8 +1419,7 @@ impl Game {
     // Both demo commanders use the same production and wave strategy, viewed
     // from their own end of the map. Normal matches still run only the enemy AI.
     fn ai_decide_for(&mut self, team: Team) {
-        // Standard: every difficulty shares one build order, then plays as usual
-        // with the next structure's price held back from unit and gun spending.
+        // Hold the construction budget back from unit and pad spending.
         let reserve = self.ai_construct(team);
         self.adjust_credits(team, -reserve);
         match self.difficulty {
@@ -1429,7 +1437,9 @@ impl Game {
         {
             return 0.0;
         }
-        if self.difficulty == Difficulty::Hard && self.hard_emergency_defense(team) {
+        if self.difficulty == Difficulty::Hard
+            && (self.prepare_standard_opening(team) || self.hard_emergency_defense(team))
+        {
             return 0.0;
         }
         let site_order = self.ai_site_order(team);
