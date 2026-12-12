@@ -387,20 +387,25 @@ export class CombatEffects {
       if (explosive) this.smokePuff(position, scale * random(1, 2));
     }
   }
-  fire(shot) {
+  fire(shot, muzzle = null) {
     const heavy = shot.kind !== 'soldier';
     const start = new THREE.Vector3(shot.x, shot.source_y, shot.z);
     const end = new THREE.Vector3(shot.target_x, shot.target_y, shot.target_z);
     const direction = end.clone().sub(start).normalize();
-    const offset = Math.min(shot.kind === 'tank' ? 3.1 : 1.15, start.distanceTo(end) * .45);
-    start.addScaledVector(direction, offset);
-    // Infantry weapons sit to the right of the model's centerline.
-    if (shot.source_is_unit && shot.kind !== 'tank') {
-      start.x -= direction.z * .45; start.z += direction.x * .45;
+    if (muzzle) {
+      muzzle.getWorldPosition(start);
+    } else {
+      // Command Center and shots whose source disappeared in this snapshot.
+      const offset = Math.min(shot.kind === 'tank' ? 3.1 : 1.15, start.distanceTo(end) * .45);
+      start.addScaledVector(direction, offset);
     }
-    this.emit('flash', start, { size: heavy ? 1.8 : .75, stretch: .8, life: heavy ? .11 : .07,
-      vy: 0, color: 0xffe9ad });
+    this.emit('flash', start, { size: heavy ? 2 : .95, stretch: .8, life: heavy ? .11 : .07,
+      vx: 0, vy: 0, vz: 0, color: 0xffe9ad, fresh: true });
     if (heavy) this.smokePuff(start, .55);
+    if (muzzle && !this.reducedMotion.matches) {
+      this.emit('smoke', start, { size: heavy ? .8 : .32, life: heavy ? .68 : .34,
+        vx: direction.x * 2, vy: .6, vz: direction.z * 2, color: 0xcac7b7 });
+    }
     const weapon = shot.source_is_unit ? { soldier: 'rifle', rocket: 'rocket', tank: 'cannon' }[shot.kind]
       : heavy ? 'gun' : 'command';
     this.sound(weapon, shot.x, shot.z);
@@ -408,6 +413,9 @@ export class CombatEffects {
     const material = new THREE.LineBasicMaterial({ color: heavy ? 0xffb448 : 0xffe5a1,
       transparent: true, opacity: 1, depthWrite: false, toneMapped: false });
     const mesh = new THREE.Line(geometry, material); this.scene.add(mesh);
+    // A very close target can be inside the model's silhouette. Keep the
+    // anchored flash and timed impact, but never draw a trail back toward it.
+    mesh.visible = (end.x - start.x) * direction.x + (end.z - start.z) * direction.z > 0;
     if (this.projectiles.length >= 128) this.removeProjectile(this.projectiles.shift());
     // Explosive rounds scar the ground under a unit they hit. Against a
     // building, only the occasional round that falls short does.
@@ -565,7 +573,7 @@ export class CombatEffects {
       points.setXYZ(0, tail.x, tail.y, tail.z); points.setXYZ(1, head.x, head.y, head.z);
       points.needsUpdate = true; p.mesh.geometry.computeBoundingSphere();
       p.trail += dt;
-      if (p.kind !== 'soldier' && p.trail >= .025) {
+      if (p.mesh.visible && p.kind !== 'soldier' && p.trail >= .025) {
         p.trail = 0;
         this.emit('flash', head, { size: .5, life: .08, vy: 0, color: 0xffdc85 });
         if (p.kind === 'rocket') this.smokePuff(head, .4);
@@ -664,7 +672,9 @@ export class CombatEffects {
     this.ground.update(dt, (type, pos, opts) => this.emit(type, pos, opts));
     for (const batch of [this.smoke, this.glow]) {
       batch.particles = batch.particles.filter(p => {
-        p.age += dt;
+        // Always draw the first muzzle flash, even on a long 4× frame.
+        if (p.fresh) p.fresh = false;
+        else p.age += dt;
         if (p.age >= p.life) return false;
         p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
         p.vy -= (p.gravity || 0) * dt;
@@ -712,6 +722,7 @@ export class CombatEffects {
     }
   }
   clear() {
+    this.time = 0;
     for (const wave of this.shockwaves) this.removeShockwave(wave);
     this.shockwaves = [];
     for (const arc of this.arcs) this.removeArc(arc);

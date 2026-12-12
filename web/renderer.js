@@ -1,4 +1,5 @@
 import * as THREE from './three.module.js';
+import { animateModel, motionState } from './unit-motion.js';
 import { CombatEffects } from './combat-effects.js';
 import { ProductionQueues } from './production-queues.js';
 import { CollectorCargo, POUR_START } from './collector-cargo.js';
@@ -39,6 +40,7 @@ function scaleBoxUVs(geometry, w, h, d, uvScale) {
     else { uv[j] = x * uvScale; uv[j + 1] = y * uvScale; }
   }
   geometry.attributes.uv.needsUpdate = true;
+  geometry.userData.hasUV = true;
 }
 function box(parent, w, h, d, x, y, z, material, angle = 0, uvScale = 0) {
   const geometry = new THREE.BoxGeometry(w, h, d);
@@ -577,26 +579,27 @@ function groundDetailMaps() {
         b.fillStyle = 'rgba(40,40,40,.45)'; b.beginPath(); b.arc(wx + 1, wy + 1, rad, 0, Math.PI * 2); b.fill();
       });
     }
+    speckle(c, w, h, 21000, random, 'rgba(255,255,255,.55)', 'rgba(60,60,60,.55)', 2.2);
     speckle(b, w, h, 8000, random, 'rgba(195,195,195,.22)', 'rgba(65,65,65,.22)', 1.5);
   }, {
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping,
-    repeat: [16, 24],
+    repeat: [FIELD_W / 6.25, FIELD_D / 6.25],
     roughness: true,
     bumpScale: .18,
   });
 }
-function groundTexture(scale) {
-  // Canvas x follows world x and canvas y follows world z across the 100×150 field.
-  return paintedTexture(100 * scale, 150 * scale, (ctx, w, h) => {
-    const random = seeded(1941), px = x => (x + 50) * scale, pz = z => (z + 75) * scale;
-    ctx.fillStyle = '#5e6638'; ctx.fillRect(0, 0, w, h);
-    const tones = ['118,125,68', '82,95,48', '134,129,76', '94,88,54', '68,84,42'];
-    for (let i = 0; i < 950; i++) blotch(ctx, random() * w, random() * h, (2.2 + random() * 7.5) * scale, tones[i % tones.length], .16 + random() * .2);
+function groundTexture(scale, trees) {
+  // Mirror the outer forest into the margins of wide and tall displays.
+  const map = paintedTexture(160 * scale, 150 * scale, (ctx, w, h) => {
+    const random = seeded(1941), px = x => (x + 80) * scale, pz = z => (z + 75) * scale;
+    ctx.fillStyle = '#667349'; ctx.fillRect(0, 0, w, h);
+    const tones = ['139,146,82', '59,93,57', '156,139,92', '121,99,69', '46,71,41'];
+    for (let i = 0; i < 2100; i++) blotch(ctx, random() * w, random() * h, (1.4 + random() * 9) * scale, tones[i % tones.length], .28 + random() * .36);
     // Shaded woodland moss and loam under the outer forest flanks.
-    for (let i = 0; i < 360; i++) {
+    for (let i = 0; i < 1250; i++) {
       const side = random() < .5 ? -1 : 1;
-      blotch(ctx, px(side * (20 + random() * 29)), random() * h, (3 + random() * 6) * scale, random() < .6 ? '54,68,36' : '78,72,46', .24 + random() * .2);
+      blotch(ctx, px(side * (21 + random() * 62)), random() * h, (3 + random() * 6) * scale, random() < .6 ? '26,47,37' : '68,64,43', .38 + random() * .36);
     }
     // Worn earth staging around both bases and gravel footings under perimeter blast walls.
     for (const side of [-1, 1]) {
@@ -605,38 +608,51 @@ function groundTexture(scale) {
     for (let z = -34; z <= 34; z += 1.5) for (const side of [-1, 1]) {
       blotch(ctx, px(side * (18.8 + (random() - .5) * 1.4)), pz(z), (.9 + random() * 1.1) * scale, '112,102,76', .28);
     }
-    // Graded crushed-gravel road verges and drainage rills.
-    for (let z = -56; z <= 56; z += .9) for (const side of [-1, 1]) {
-      blotch(ctx, px(side * (4.9 + random() * 1.7)), pz(z), (1.0 + random() * 1.4) * scale, random() < .55 ? '114,102,74' : '92,84,58', .36);
-    }
-    // Curved dual-track vehicle ruts along mining corridors and midfield.
-    ctx.lineCap = 'round';
-    for (let i = 0; i < 16; i++) {
-      const corridor = i < 8 ? (i % 2 ? 1 : -1) * (9 + random() * 9) : (random() - .5) * 26;
-      const zStart = -36 + random() * 8, zEnd = 28 + random() * 8;
-      for (const offset of [-.75, .75]) {
-        ctx.strokeStyle = `rgba(68,58,38,${.14 + random() * .1})`;
-        ctx.lineWidth = .32 * scale;
-        ctx.beginPath(); ctx.moveTo(px(corridor + offset), pz(zStart));
-        let tx = corridor, tz = zStart;
-        while (tz < zEnd) { tz += 3.5; tx += (random() - .5) * 2.4; ctx.lineTo(px(tx + offset), pz(tz)); }
-        ctx.stroke();
+    // Broken gravel shoulders transition from asphalt to the meadow.
+    for (let z = -33; z <= 33; z += .24) for (const side of [-1, 1]) {
+      blotch(ctx, px(side * (4.5 + random() * .9)), pz(z), (.45 + random() * 1.6) * scale,
+        random() < .55 ? '149,128,95' : '82,75,60', .54);
+      for (let i = 0; i < 10; i++) {
+        const size = (.04 + random() * .09) * scale;
+        ctx.fillStyle = random() < .5 ? '#b9aa89aa' : '#41372977';
+        ctx.fillRect(px(side * (4.5 + random() ** 2 * 1.7)), pz(z + random() * .3), size, size);
       }
+    }
+    // Trace both wheel ruts along one curve. The bare soil and patches of
+    // compressed tread share that curve, fading into the grass in places.
+    for (const side of [-1, 1]) for (const lane of [8, 14]) {
+      const phase = random() * 6;
+      for (let z = -33; z <= 33; z += .16) {
+        const x = side * (lane + 1.35 * Math.sin(z * .11 + phase) + .45 * Math.sin(z * .29 + lane));
+        const strength = .32 + .19 * Math.cos(z * .32 + phase) + .1 * Math.sin(z * 1.3);
+        blotch(ctx, px(x), pz(z), 1.65 * scale, '131,106,77', .095 * strength);
+        for (const offset of [-.86, .86]) {
+          const center = px(x + offset + .1 * (random() - .5));
+          blotch(ctx, center, pz(z), (.34 + random() * .4) * scale, '78,65,43', .54 * strength);
+          ctx.fillStyle = `rgba(49,45,34,${random() * .4 * strength})`;
+          ctx.fillRect(center - .18 * scale, pz(z), .36 * scale, .08 * scale);
+        }
+      }
+    }
+    for (const tree of trees) {
+      blotch(ctx, px(tree.x), pz(tree.z), 3.35 * tree.s * scale, '15,27,17', .7);
     }
     // Fine grass blade strokes and pebble flecks.
     for (let i = 0; i < w * h / 42; i++) {
       const gx = random() * w, gy = random() * h, ang = (random() - .5) * 1.4, len = (.14 + random() * .26) * scale;
-      ctx.strokeStyle = random() < .52 ? 'rgba(164,170,104,.25)' : 'rgba(46,56,28,.26)';
+      ctx.strokeStyle = random() < .52 ? 'rgba(172,179,128,.15)' : 'rgba(46,56,28,.16)';
       ctx.lineWidth = Math.max(1, scale * .07);
       ctx.beginPath(); ctx.moveTo(gx, gy); ctx.lineTo(gx + Math.sin(ang) * len, gy - Math.cos(ang) * len); ctx.stroke();
     }
-    speckle(ctx, w, h, w * h / 24, random, 'rgba(182,174,126,.2)', 'rgba(42,40,26,.22)', 1.2);
-  });
+    speckle(ctx, w, h, w * h / 24, random, 'rgba(182,174,126,.13)', 'rgba(42,40,26,.14)', 1.2);
+  }, { wrapS: THREE.MirroredRepeatWrapping, wrapT: THREE.MirroredRepeatWrapping, repeat: [FIELD_W / 160, FIELD_D / 150] });
+  map.offset.set((1 - map.repeat.x) / 2, (1 - map.repeat.y) / 2);
+  return map;
 }
 function asphaltMaps() {
   return layeredMaps(512, 2048, ({ c, b, r }, w, h) => {
     const random = seeded(77);
-    c.fillStyle = '#54534d'; c.fillRect(0, 0, w, h);
+    c.fillStyle = '#4c5153'; c.fillRect(0, 0, w, h);
     b.fillStyle = '#848484'; b.fillRect(0, 0, w, h);
     r.fillStyle = '#dcdcdc'; r.fillRect(0, 0, w, h);
     // Soft organic bitumen mottling wrapped seamlessly in Y (no boxy patches).
@@ -706,7 +722,7 @@ function asphaltMaps() {
 function apronMaps(scale) {
   return layeredMaps(37 * scale, 19 * scale, ({ c, b, r }, w, h) => {
     const random = seeded(311);
-    c.fillStyle = '#929080'; c.fillRect(0, 0, w, h);
+    c.fillStyle = '#858579'; c.fillRect(0, 0, w, h);
     b.fillStyle = '#8c8c8c'; b.fillRect(0, 0, w, h);
     r.fillStyle = '#e0e0e0'; r.fillRect(0, 0, w, h);
     // Individual poured 3x3 concrete slabs with mix tone variation and broom finish.
@@ -727,6 +743,14 @@ function apronMaps(scale) {
       const y = random() * h, x = random() * w, len = (1 + random() * 3) * scale;
       c.fillStyle = random() < .5 ? 'rgba(205,202,186,.1)' : 'rgba(72,70,62,.1)'; c.fillRect(x, y, len, 1);
       b.fillStyle = random() < .5 ? 'rgba(170,170,170,.22)' : 'rgba(105,105,105,.22)'; b.fillRect(x, y, len, 1);
+    }
+    // Weathered bay markings left clear of the construction pad rings.
+    for (const x of [-10, 0, 10]) {
+      for (const side of [-1, 1]) {
+        c.fillStyle = 'rgba(224,211,151,.56)';
+        c.fillRect((18.5 + x + side * 3.8) * scale, 4.5 * scale, .12 * scale, 9.5 * scale);
+        for (const z of [4.5, 14]) c.fillRect((18.5 + x + side * 3.8) * scale, z * scale, -side * 1.75 * scale, .14 * scale);
+      }
     }
     // Hydraulic oil stains, soot patches, and specular grease puddles.
     for (let i = 0; i < 36; i++) {
@@ -801,82 +825,149 @@ function scatter(scene, geometry, material, count, place, castShadow = false) {
   mesh.count = placed; mesh.castShadow = castShadow; mesh.receiveShadow = true;
   scene.add(mesh); return mesh;
 }
+const FIELD_W = 248, FIELD_D = 180;
+
+// Stagger the boughs around the trunk. Each branch has a raised central rib,
+// drooping outer needles and a darker root under the canopy above it.
+function pineCrown(upper, compact) {
+  const random = seeded(upper ? 86 : 83);
+  const positions = [], colors = [], uvs = [];
+  const levels = compact ? 2 : 3, branches = compact ? 6 : 8;
+  for (let layer = 0; layer < levels; layer++) {
+    const t = layer / (levels - 1);
+    const y = upper ? 2.85 + t * 1.65 : 1.15 + t * 1.42;
+    const radius = upper ? 1.38 - t * .74 : 1.92 - t * .46;
+    for (let i = 0; i < branches; i++) {
+      const a = i * 2 * Math.PI / branches + layer * 1.68 + random() * .22;
+      const length = radius * (.8 + random() * .4), base = y + random() * .32;
+      const shade = .73 + random() * .27;
+      const vertex = (angle, distance, height, brightness) => {
+        const x = Math.sin(angle) * length * distance, z = Math.cos(angle) * length * distance;
+        positions.push(x, base + height, z);
+        colors.push(shade * brightness, shade * brightness, shade * brightness);
+        uvs.push(x * .42, z * .42);
+      };
+      for (const sign of [-1, 1]) {
+        vertex(a, 0, upper ? 1.17 : 1.37, .38);
+        const tip = () => vertex(a, 1, -.21, 1);
+        if (sign > 0) tip();
+        vertex(a + sign * .64, .69, -.13, .57);
+        if (sign < 0) tip();
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function grassClump() {
+  const random = seeded(182), positions = [];
+  for (let i = 0; i < 10; i++) {
+    const a = random() * Math.PI * 2, x = Math.sin(a), z = Math.cos(a);
+    const r = random() * .24, lean = r + random() * .23;
+    positions.push(x * r - z * .06, -.27, z * r + x * .06,
+      x * r + z * .06, -.27, z * r - x * .06,
+      x * lean, .02 + random() * .3, z * lean);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 function addEnvironment(scene, compact) {
-  // A sunlit temperate battlefield: scrub, worn asphalt and concrete aprons.
-  box(scene, 100, .6, 150, 0, -.5, 0, mat(0x5a6236));
+  const random = seeded(1941);
+  const trees = [];
+  const edge = compact ? 44 : 85;
+  // Vary height, girth and density independently, leaving the play area open.
+  for (let i = 0; i < (compact ? 240 : 975); i++) {
+    const x = (random() < .5 ? -1 : 1) * (22 + random() * (edge - 22)), z = random() * 154 - 77;
+    const s = .48 + random() * .97;
+    if (trees.every(t => (t.x - x) ** 2 + (t.z - z) ** 2 > (1.38 * (s + t.s)) ** 2)) {
+      trees.push({x, z, s, height: s * (.8 + .5 * random()), hue: random()});
+    }
+  }
   const detail = groundDetailMaps();
-  texturedPlane(scene, 100, 150, 0, GROUND_Y, 0, {
-    map: groundTexture(compact ? 8 : 16),
+  texturedPlane(scene, FIELD_W, FIELD_D, 0, GROUND_Y, 0, {
+    map: groundTexture(compact ? 8 : 15, trees),
+    aoMap: detail.map, aoMapIntensity: .65,
     bumpMap: detail.bumpMap,
     bumpScale: detail.bumpScale,
     roughnessMap: detail.roughnessMap,
   }, .98);
   texturedPlane(scene, 9, 84, 0, ROAD_Y, 0, asphaltMaps(), .94);
+
+  // The repeated markings and walls are static. Batch them by material.
+  const fixtures = new THREE.Group();
+  scene.add(fixtures);
   const centerLine = mat(0xc6b785, 0, 0, .9, .04, 'roadLine');
   const sideLine = mat(0xaaa68b, 0, 0, .9, .04, 'roadLine');
   for (let z = -30; z <= 30; z += 5) {
-    box(scene, .15, .008, 2, 0, ROAD_Y + .005, z, centerLine, 0, .5);
-    for (const x of [-4.15, 4.15]) box(scene, .12, .008, 4.8, x, ROAD_Y + .005, z, sideLine, 0, .5);
+    box(fixtures, .15, .008, 2, 0, ROAD_Y + .005, z, centerLine, 0, .5);
+    for (const x of [-4.15, 4.15]) box(fixtures, .12, .008, 4.8, x, ROAD_Y + .005, z, sideLine, 0, .5);
   }
   const apron = apronMaps(compact ? 14 : 24);
   const apronHazard = mat(0xe3b437, 0, 0, .82, .16, 'hazard');
   for (const side of [-1, 1]) {
-    box(scene, 37, .15, 19, 0, -.04, side * 42, mat(0x7c7b6c, 0, 0, .94, .02, 'concrete'), 0, .4);
+    box(fixtures, 37, .15, 19, 0, -.04, side * 42, mat(0x7c7b6c, 0, 0, .94, .02, 'concrete'), 0, .4);
     const slab = texturedPlane(scene, 37, 19, 0, APRON_Y, side * 42, apron, .95);
     if (side < 0) slab.rotation.z = Math.PI;
-    for (let x = -16.5; x <= 16.5; x += 3) box(scene, 2.2, .03, .38, x, .05, side * 32.75, apronHazard, 0, 1.0);
+    for (let x = -16.5; x <= 16.5; x += 3) box(fixtures, 2.2, .03, .38, x, .05, side * 32.75, apronHazard, 0, 1.0);
   }
-  const random = seeded(1941);
-  const outside = (x, z) => Math.abs(x) > 21 || Math.abs(z) > 54;
-  // Forest edges: two instanced canopy tiers, trunks and outcrops in four draws.
-  const trees = [];
-  for (let i = 0; i < 420 && trees.length < 150; i++) {
-    const x = (random() < .5 ? -1 : 1) * (22 + random() * 26), z = random() * 146 - 73;
-    if (trees.every(t => Math.hypot(t.x - x, t.z - z) > 3.2)) trees.push({x, z, s: .75 + random() * .6, h: random()});
-  }
-  const treeAt = (lift, tint) => (transform, color, i) => {
+  const treeAt = upper => (transform, color, i) => {
     const t = trees[i];
-    transform.position.set(t.x, lift * t.s, t.z); transform.rotation.set(0, t.h * 6, 0); transform.scale.setScalar(t.s);
-    color.setHSL(.24 + t.h * .06, .4 + t.h * .12, tint + t.h * .04);
+    transform.position.set(t.x, GROUND_Y, t.z);
+    transform.rotation.set(0, t.hue * 31 + (upper ? 1.35 : 0), 0);
+    transform.scale.set(t.s, t.height, t.s);
+    color.setHex(upper ? 0x46745a : 0x254331).lerp(upper ? sunlit : moss, t.hue);
     return true;
   };
-  const foliage = new THREE.MeshStandardMaterial({color: 0xffffff, roughness: .88, flatShading: true, ...finishMaps('foliage')});
-  const trunkMat = new THREE.MeshStandardMaterial({color: 0xffffff, roughness: .94, flatShading: true, ...finishMaps('bark')});
-  const trunks = scatter(scene, new THREE.CylinderGeometry(.18, .3, 1.6, 5), trunkMat, trees.length, (transform, color, i) => {
+  const sunlit = new THREE.Color(0x9ca85f), moss = new THREE.Color(0x667438);
+  const foliage = new THREE.MeshStandardMaterial({ roughness: .95, vertexColors: true, flatShading: true, ...finishMaps('foliage') });
+  const trunkMat = new THREE.MeshStandardMaterial({ roughness: .94, flatShading: true, ...finishMaps('bark') });
+  const trunks = scatter(scene, new THREE.CylinderGeometry(.11, .26, 3.4, 5, 1, true), trunkMat, trees.length, (transform, color, i) => {
     const t = trees[i];
-    color.setHSL(.08, .32, .24 + t.h * .05); transform.position.set(t.x, .6 * t.s, t.z); transform.scale.setScalar(t.s); return true;
+    color.setHex(0x614d39);
+    transform.position.set(t.x, GROUND_Y + 1.7 * t.height, t.z);
+    transform.scale.set(t.s, t.height, t.s);
+    return true;
   }, true);
-  const canopies = [
-    scatter(scene, new THREE.ConeGeometry(1.75, 3.7, 7), foliage, trees.length, treeAt(2.7, .1), true),
-    scatter(scene, new THREE.ConeGeometry(1.25, 2.8, 7), foliage, trees.length, treeAt(4.1, .14), true),
-  ];
-  const stone = new THREE.MeshStandardMaterial({color: 0xffffff, roughness: .95, flatShading: true, ...finishMaps('stone')});
-  scatter(scene, new THREE.DodecahedronGeometry(1), stone, 70, (transform, color) => {
-    const x = (random() < .5 ? -1 : 1) * (20.5 + random() * 28), z = random() * 146 - 73;
-    const size = .5 + random() * 1.1;
-    transform.position.set(x, .05, z); transform.rotation.set(random(), random() * 6, random());
-    transform.scale.set(size * (1 + random() * .5), size * .55, size);
-    color.setHSL(.12, .08, .42 + random() * .12); return true;
+  const canopies = [false, true].map(upper =>
+    scatter(scene, pineCrown(upper, compact), foliage, trees.length, treeAt(upper), true));
+  const stone = new THREE.MeshStandardMaterial({ roughness: .95, flatShading: true, ...finishMaps('stone') });
+  scatter(scene, new THREE.DodecahedronGeometry(1), stone, compact ? 80 : 210, (transform, color) => {
+    const x = (random() < .5 ? -1 : 1) * (20.5 + random() * (edge - 20)), z = random() * 146 - 73;
+    const size = .22 + random() ** 2 * 1.1;
+    transform.position.set(x, -.12, z); transform.rotation.set(random() * .4, random() * 6, random() * .4);
+    transform.scale.set(size * (1 + random() * .5), size * .72, size);
+    color.setHSL(.12, .09, .12 + random() * .14); return true;
   }, true);
-  // Low grass tufts break up the ground plane without adding shadow cost.
+  // Clusters of grass, larger at the forest edge, remain one scorchable draw.
   const tufts = [];
-  const grass = scatter(scene, new THREE.ConeGeometry(.22, .55, 4), foliage, compact ? 700 : 1500, (transform, color) => {
-    const x = random() * 96 - 48, z = random() * 146 - 73;
-    const onRoad = Math.abs(x) < 6 && Math.abs(z) < 56, onApron = Math.abs(x) < 19.5 && Math.abs(z) > 32 && Math.abs(z) < 52;
-    if (onRoad || onApron || Math.abs(Math.abs(x) - 18.8) < .8 || (!outside(x, z) && random() < .55)) return false;
-    const size = .6 + random() * .9;
-    transform.position.set(x, -.2 + .27 * size, z); transform.rotation.set((random() - .5) * .4, random() * 6, (random() - .5) * .4);
-    transform.scale.set(size, size, size);
-    color.setHSL(.16 + random() * .07, .45, .13 + random() * .07); tufts.push({x, z}); return true;
+  const blades = new THREE.MeshStandardMaterial({ roughness: 1, side: THREE.DoubleSide });
+  const grass = scatter(scene, grassClump(), blades, compact ? 850 : 2350, (transform, color) => {
+    const x = (random() - .5) * (compact ? 66 : 144), z = random() * 146 - 73;
+    const onRoad = Math.abs(x) < 5.2 && Math.abs(z) < 42, onApron = Math.abs(x) < 19.5 && Math.abs(z) > 32 && Math.abs(z) < 52;
+    if (onRoad || onApron || Math.abs(Math.abs(x) - 18.8) < .8) return false;
+    const wild = Math.abs(x) > 20 || Math.abs(z) > 54;
+    const size = (wild ? 1.2 : .52) * (.65 + random() * 1.2);
+    transform.position.set(x, GROUND_Y + .27 * size, z); transform.rotation.set(0, random() * 6, 0);
+    transform.scale.setScalar(size);
+    color.setHSL(.17 + random() * .11, .36, .07 + random() * .15); tufts.push({x, z}); return true;
   });
   const wallBody = mat(0xaaa28a, 0, 0, .94, .04, 'concrete');
   const wallCap = mat(0xc0b89e, 0, 0, .86, .18, 'steel');
   for (const side of [-1, 1]) {
     for (let z = -29; z <= 29; z += 6) {
-      box(scene, .55, .7, 3.8, side * 18.8, .25, z, wallBody, 0, .45);
-      box(scene, .65, .12, 3.9, side * 18.8, .66, z, wallCap, 0, .45);
+      box(fixtures, .55, .7, 3.8, side * 18.8, .25, z, wallBody, 0, .45);
+      box(fixtures, .65, .12, 3.9, side * 18.8, .66, z, wallCap, 0, .45);
     }
   }
+  mergeStaticParts(fixtures, createBreakableTracker());
   // The plants that battle damage can burn, in instance order.
   return { grass: { meshes: [grass], spots: tufts }, trees: { trunks, meshes: canopies, spots: trees } };
 }
@@ -922,11 +1013,13 @@ function createBreakableTracker() {
   };
   const mergeGroup = (source, parent, uvScale = .48) => {
     for (const [material, geometries] of source) {
-      const positions = [], normals = [], uvs = [], spans = [];
+      const positions = [], normals = [], uvs = [], colors = [], spans = [];
       for (const geometry of geometries) {
         const pos = geometry.attributes.position.array;
         const start = positions.length / 3, count = pos.length / 3;
         positions.push(...pos);
+        const tint = geometry.userData.tint;
+        if (tint) for (let i = 0; i < count; i++) colors.push(tint.r, tint.g, tint.b);
         normals.push(...geometry.attributes.normal.array);
         if (geometry.userData.hasUV && geometry.attributes.uv) {
           uvs.push(...geometry.attributes.uv.array);
@@ -960,6 +1053,7 @@ function createBreakableTracker() {
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
       geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      if (colors.length) geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
       geometry.computeBoundingSphere();
       const mesh = new THREE.Mesh(geometry, material);
       mesh.castShadow = true; mesh.receiveShadow = true; parent.add(mesh);
@@ -988,6 +1082,30 @@ function createBreakableTracker() {
   return { part, tag, attach, mergeGroup, finish };
 }
 
+function mergeStaticParts(body, tracker) {
+  const parts = new Map();
+  for (const mesh of [...body.children]) {
+    mesh.updateMatrix();
+    const geometry = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+    geometry.applyMatrix4(mesh.matrix);
+    if (mesh.geometry.userData.hasUV) geometry.userData.hasUV = true;
+    if (mesh.userData.part) geometry.userData.part = mesh.userData.part;
+    if (!parts.has(mesh.material)) parts.set(mesh.material, []);
+    parts.get(mesh.material).push(geometry);
+    mesh.geometry.dispose();
+    body.remove(mesh);
+  }
+  tracker.mergeGroup(parts, body, .48);
+}
+
+// Anchors inherit the pose, including weapon travel, aiming and hull tilt.
+function addMuzzle(model, parent, x, y, z) {
+  const anchor = new THREE.Object3D();
+  anchor.position.set(x, y, z);
+  parent.add(anchor);
+  (model.userData.muzzles ??= []).push(anchor);
+}
+
 export function buildingMesh(b) {
   const g = new THREE.Group();
   const tracker = createBreakableTracker();
@@ -1009,8 +1127,7 @@ export function buildingMesh(b) {
     cylinder(body, .8, 1.15, .65, 0, .65, 0, shadow, 12);
     box(body, 2.5, 1.25, .45, 0, 1.35, -.4, armor);
     tracker.attach('shield-trim', box(body, 2.55, .18, .5, 0, 2, -.4, glow));
-    box(body, .34, .34, 3.5, 0, 1.8, -1.4, steel);
-    tracker.attach('muzzle', box(body, .55, .5, .7, 0, 1.8, -3.1, dark), { shape: 'rod', protruding: true });
+    box(body, .64, .62, .78, 0, 1.78, -.83, shadow);
     for (const x of [-.8, .8]) tracker.attach(x < 0 ? 'strut-l' : 'strut-r', box(body, .3, .25, 2.1, x, .5, .7, edge, x * .3), { shape: 'rod' });
   } else if (b.kind === 'ore_depot') {
     const concrete = mat(0x908e80, 0, 0, .94, .04, 'concrete');
@@ -1061,6 +1178,17 @@ export function buildingMesh(b) {
     dish.rotation.x = -.7; dish.position.set(0, 5.5, .3); dish.castShadow = true; body.add(dish);
     cylinder(body, .045, .045, 2.3, 2, 3.9, 1.7, dark);
     box(body, .85, .5, .06, 2.4, 4.7, 1.7, glow);
+    // Service rails and inset windows under the command roof.
+    for (const side of [-1, 1]) {
+      box(body, 2.84, .37, .1, 0, 3.76, .3 + side * 1.26, dark);
+      for (let x = -1; x <= 1; x += .5) box(body, .38, .2, .11, x, 3.8, .3 + side * 1.27, steel);
+      for (const x of [-2.7, 2.7]) {
+        box(body, .55, .28, .58, x, 3, side * 2.18, steel);
+        box(body, .38, .09, .42, x, 3.18, side * 2.18, edge);
+      }
+    }
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(1.2, .05, 5, 20), shadow);
+    rim.rotation.x = Math.PI / 2 + dish.rotation.x; rim.position.copy(dish.position); body.add(rim);
   } else if (b.kind === 'refinery') {
     // Ore hopper, processing tower and twin storage tanks.
     box(body, 7.1, .45, 5.6, 0, .25, 0, dark);
@@ -1072,9 +1200,13 @@ export function buildingMesh(b) {
       cylinder(body, .9, .9, 2.7, 2, 1.7, z, steel, 12);
       cylinder(body, .94, .94, .3, 2, 2.4, z, glow, 12);
       cylinder(body, .2, .9, .65, 2, 3.35, z, shadow, 12);
+      cylinder(body, .25, .25, .12, 2, 3.72, z, steel);
+      for (const y of [.68, 1.55, 3]) cylinder(body, .95, .95, .1, 2, y, z, dark, 12);
+      box(body, 1.26, .24, .24, .85, 2.6, z, steel);
     }
     cylinder(body, .55, .7, 3.1, -2, 3.4, 1, shadow);
     cylinder(body, .65, .65, .25, -2, 5, 1, caution);
+    cylinder(body, .47, .47, .06, -2, 5.14, 1, dark);
     box(body, 2.5, .5, 1.9, -.7, 3.1, -.7, shadow);
     for (let x = -1.5; x <= .2; x += .55) {
       const chunk = new THREE.Mesh(new THREE.OctahedronGeometry(.48), mat(0xe5b64a, 0x9a6512, .22, .42, .42, 'ore'));
@@ -1099,11 +1231,17 @@ export function buildingMesh(b) {
     // Machine housing, vents and paired stacks silhouette the roof.
     box(body, 2.65, .8, 2.2, 0, 3.22, .35, shadow);
     box(body, 2.35, .14, 1.9, 0, 3.7, .35, steel);
-    for (const z of [-.25, .25, .75]) box(body, 1.9, .06, .13, 0, 3.79, z, dark);
+    for (const x of [-.56, .56]) {
+      cylinder(body, .51, .51, .08, x, 3.81, .35, dark, 12);
+      cylinder(body, .12, .12, .1, x, 3.86, .35, steel);
+      for (let i = 0; i < 4; i++) box(body, .92, .05, .09, x, 3.86, .35, shadow, i * Math.PI / 4);
+    }
+    for (let x = -1.65; x <= 1.65; x += .33) box(body, .14, .18, 1.13, x, 2.89, -1.66, shadow);
     for (const x of [-1.7, 1.7]) {
       cylinder(body, .4, .5, 1.35, x, 3.66, 1.65, dark, 8);
       cylinder(body, .47, .47, .19, x, 4.38, 1.65, edge, 8);
-      cylinder(body, .24, .24, .08, x, 4.5, 1.65, glow, 8);
+      cylinder(body, .29, .29, .08, x, 4.5, 1.65, shadow, 8);
+      cylinder(body, .43, .43, .14, x, 4.1, 1.65, steel, 8);
     }
     for (const x of [-1.4, -.7, 0, .7, 1.4]) box(body, .42, .06, .14, x, .56, -2.94, caution, -.35);
   } else {
@@ -1123,26 +1261,27 @@ export function buildingMesh(b) {
     for (const x of [-1.6, 1.6]) box(body, .5, .35, .1, x, 1.48, -2.38, glow);
     box(body, 1.7, .55, 1.6, -.55, 3.32, .05, edge);
     box(body, 1.35, .17, 1.25, -.55, 3.7, .05, glow);
+    for (const z of [-.35, -.15, .05, .25, .45]) box(body, 1, .055, .09, -.55, 3.81, z, dark);
+    for (const x of [-1.4, -.7, 0, .7, 1.4]) {
+      box(body, .6, .44, .09, x, 1.63, 2.33, dark);
+      box(body, .46, .22, .1, x, 1.63, 2.34, steel);
+    }
     cylinder(body, .15, .2, 1.35, 1.22, 3.66, .8, steel);
     cylinder(body, .34, .34, .12, 1.22, 4.38, .8, glow, 8);
-    for (const z of [-1.2, -.65, -.1]) box(body, .13, .07, .3, 1.25, 3.1, z, dark);
+    for (const z of [-1.2, -.65, -.1]) box(body, .74, .19, .3, 1, 3.15, z, dark);
   }
   // Consolidate the small armor panels by material. This keeps the detailed
   // buildings inexpensive to draw on mobile while preserving individual
   // building geometry for cleanup when a structure is destroyed.
-  const parts = new Map();
-  for (const mesh of [...body.children]) {
-    mesh.updateMatrix();
-    const geometry = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
-    geometry.applyMatrix4(mesh.matrix);
-    if (mesh.geometry.userData.hasUV) geometry.userData.hasUV = true;
-    if (mesh.userData.part) geometry.userData.part = mesh.userData.part;
-    if (!parts.has(mesh.material)) parts.set(mesh.material, []);
-    parts.get(mesh.material).push(geometry);
-    mesh.geometry.dispose();
-    body.remove(mesh);
+  mergeStaticParts(body, tracker);
+  if (b.kind === 'emplacement') {
+    const slide = g.userData.slide = new THREE.Group();
+    box(slide, .34, .34, 3.5, 0, 1.8, -1.4, steel);
+    tracker.attach('muzzle', box(slide, .55, .5, .7, 0, 1.8, -3.1, dark), { shape: 'rod', protruding: true });
+    mergeStaticParts(slide, tracker);
+    g.add(slide);
+    addMuzzle(g, slide, 0, 1.8, -3.45);
   }
-  tracker.mergeGroup(parts, body, .48);
   tracker.finish(g);
   if (b.kind === 'ore_depot') {
     // Cloned material prevents wreck decoration cleanup from disposing the shared cached ore material.
@@ -1187,9 +1326,9 @@ export function unitMesh(u) {
 
   // Combine the small armor pieces by material. Detailed models stay cheap to
   // draw even when both armies have many units on screen.
-  // Parts go to the hull unless a turret is being assembled around its pivot.
+  // Each moving group keeps its own batch per material.
   const unitUvScale = ['tank', 'collector', 'demolition'].includes(u.kind) ? .85 : 1.15;
-  const hull = new Map(), turret = new Map(), hopper = new Map(), pivotZ = -.1;
+  const hull = new Map(), turret = new Map(), hopper = new Map(), slide = new Map(), pivotZ = -.1;
   let parts = hull;
   const addPart = (geometry, material, x, y, z, rx = 0, ry = 0, rz = 0) => {
     const keepUV = !!geometry.userData.hasUV;
@@ -1198,8 +1337,17 @@ export function unitMesh(u) {
     if (source !== geometry) geometry.dispose();
     source.applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz)));
     source.translate(x, parts === hopper ? y - 1.36 : y,
-      parts === turret ? z - pivotZ : parts === hopper ? z - 1.88 : z);
+      parts === turret || parts === slide ? z - pivotZ : parts === hopper ? z - 1.88 : z);
     tracker.tag(source, material);
+    // One cloth/gear batch per joint. Keep team trim, skin and illuminated
+    // visors separate, and record the original finish for detached debris.
+    if (g.userData.rig && material !== pale && !material.emissiveIntensity) {
+      source.userData.tint = material.color;
+      if (!mats.has('uniform')) mats.set('uniform', new THREE.MeshStandardMaterial({
+        vertexColors: true, roughness: .86, metalness: .14, ...finishMaps('armor'),
+      }));
+      material = mats.get('uniform');
+    }
     if (!parts.has(material)) parts.set(material, []);
     parts.get(material).push(source);
   };
@@ -1327,10 +1475,12 @@ export function unitMesh(u) {
     drum(.82, .95, .12, 0, 1.79, 0, glow, 0, Math.PI / 6, 0, 6);
     part('bustle', () => plate(1.2, .42, .55, 0, 1.45, .95, hullMat));
     plate(1, .5, .42, 0, 1.5, -1.0, hullDark);
+    parts = slide;
     for (const x of [-.24, .24]) {
       drum(.1, .12, 2.1, x, 1.52, -2.1, metal, Math.PI / 2);
       part(x < 0 ? 'muzzle-l' : 'muzzle-r', () => plate(.24, .22, .34, x, 1.52, -3.12, shadow), { shape: 'rod', protruding: true });
     }
+    parts = turret;
     part('cupola', () => {
       drum(.25, .28, .22, .42, 1.95, .25, hullMat);
       drum(.2, .2, .06, .42, 2.08, .25, shadow);
@@ -1339,59 +1489,97 @@ export function unitMesh(u) {
     if (player) for (const s of [-1, 1]) plate(.34, .03, .1, -.25 + s * .1, 1.86, -.25, stripe, 0, s * .7);
     else drum(.2, .2, .03, -.25, 1.86, -.25, stripe, 0, 0, 0, 5);
     parts = hull;
-  } else if (u.kind === 'rocket') {
-    // Armored rocket trooper: closed helmet with a glowing visor and a twin-tube pod.
-    const suit = mat(player ? 0x5f6b72 : 0x6b5a4a, 0, 0, .88, .16, 'armor');
-    for (const x of [-.22, .22]) {
-      plate(.34, .62, .38, x, .46, 0, suit);
-      part(x < 0 ? 'kneepad-l' : 'kneepad-r', () => plate(.36, .2, .2, x, .58, -.2, metal));
-      plate(.38, .22, .5, x, .12, -.06, shadow);
-    }
-    plate(.84, .74, .52, 0, 1.15, 0, suit);
-    plate(.72, .42, .08, 0, 1.22, -.28, glow);
-    plate(.88, .14, .56, 0, .8, 0, shadow);
-    for (const x of [-.52, .52]) {
-      part(x < 0 ? 'shoulder-l' : 'shoulder-r', () => plate(.4, .24, .5, x, 1.5, 0, glow));
-      plate(.26, .55, .3, x * 1.05, 1.1, -.05, suit);
-      plate(.24, .2, .26, x * 1.05, .82, -.18, shadow);
-    }
-    plate(.48, .44, .48, 0, 1.78, 0, hullDark);
-    plate(.4, .11, .06, 0, 1.78, -.26, mat(0xffa040, 0xff7a20, 1.6));
-    part('helmet-crest', () => plate(.52, .1, .52, 0, 2.03, 0, glow));
-    // Launcher pod on the right shoulder, warheads visible from the front.
-    plate(.48, .42, 1.45, .66, 1.82, -.1, mat(0x55603c, 0, 0, .84, .22, 'armor'));
-    part('pod-trim', () => plate(.06, .12, 1.1, .92, 1.85, -.05, glow));
-    drum(.1, .14, .25, .66, 1.82, .72, shadow, Math.PI / 2);
-    for (const y of [1.72, 1.92]) {
-      drum(.12, .12, .06, .55 + (y > 1.8 ? .22 : 0), y, -.9, shadow, Math.PI / 2);
-      drum(.08, .08, .12, .55 + (y > 1.8 ? .22 : 0), y, -.9, mat(0xd8392a, 0, 0, .6, .35, 'steel'), Math.PI / 2);
-      drum(.12, .12, .06, .77 - (y > 1.8 ? .22 : 0), y, -.9, shadow, Math.PI / 2);
-    }
-    part('backpack', () => plate(.5, .5, .26, 0, 1.2, .36, dark));
   } else {
-    // Light rifleman: slim build, faction vest and helmet, rifle at the ready.
-    for (const x of [-.17, .17]) {
-      plate(.25, .62, .3, x, .45, 0, armor);
-      plate(.28, .2, .42, x, .11, -.06, shadow);
+    // All joints share model-space rest coordinates, including breakable parts
+    // and field dressings. The joints rotate about their own centers at runtime.
+    const rocket = u.kind === 'rocket';
+    const suit = rocket ? mat(player ? 0x5f6b72 : 0x6b5a4a, 0, 0, .88, .16, 'armor') : armor;
+    const body = new THREE.Group(), arms = new THREE.Group(), crutch = new THREE.Group(), legs = [];
+    g.add(body, crutch); body.add(arms);
+    g.userData.rig = { body, arms, crutch, legs };
+    for (const side of [-1, 1]) {
+      const x = side * (rocket ? .22 : .17), width = rocket ? .34 : .25;
+      const thigh = new THREE.Group(), shin = new THREE.Group(), boot = new THREE.Group();
+      g.add(thigh); thigh.add(shin); shin.add(boot);
+      legs.push({ thigh, shin, boot });
+      parts = new Map();
+      drum(width * .6, width * .51, .42, x, .61, 0, suit);
+      plate(.085, .2, .22, x + side * width * .5, .62, .02, suit);
+      tracker.mergeGroup(parts, thigh, unitUvScale);
+      parts = new Map();
+      drum(width * .52, width * .42, .4, x, .23, 0, suit);
+      if (rocket) part(side < 0 ? 'kneepad-l' : 'kneepad-r', () => plate(.36, .2, .16, x, .425, -.14, metal));
+      tracker.mergeGroup(parts, shin, unitUvScale);
+      parts = new Map();
+      plate(width + .025, .17, rocket ? .48 : .4, x, .085, -.065, shadow);
+      drum(width * .54, width * .56, .13, x, .185, 0, shadow);
+      tracker.mergeGroup(parts, boot, unitUvScale);
     }
-    plate(.6, .62, .38, 0, 1.08, 0, armor);
-    plate(.66, .38, .44, 0, 1.16, 0, glow);
-    plate(.64, .1, .42, 0, .8, 0, shadow);
-    for (const x of [-.36, .36]) plate(.18, .5, .22, x, 1.06, -.12, armor, -.6);
-    part('backpack', () => plate(.42, .44, .22, 0, 1.12, .3, dark));
-    part('pack-roll', () => drum(.1, .12, .18, 0, 1.48, .3, metal), { shape: 'rod', protruding: true });
-    drum(.19, .2, .28, 0, 1.58, -.02, pale);
-    part('helmet', () => {
-      drum(.26, .3, .2, 0, 1.78, 0, glow);
-      drum(.34, .34, .05, 0, 1.69, 0, glow);
-    }, { shape: 'helmet' });
-    plate(.12, .14, .95, .22, 1.18, -.62, shadow);
-    plate(.13, .12, .32, .22, 1.18, -.2, mat(0x6e4930, 0, 0, .88, .05, 'wood'));
-    plate(.1, .2, .12, .22, 1.03, -.55, metal);
-    drum(.04, .04, .45, .22, 1.2, -1.28, shadow, Math.PI / 2);
-    plate(.2, .16, .16, .22, 1.2, -.85, pale);
+    parts = hull;
+    const gear = new Map();
+    if (rocket) {
+      plate(.84, .74, .52, 0, 1.15, 0, suit);
+      plate(.72, .42, .08, 0, 1.22, -.28, glow);
+      plate(.88, .14, .56, 0, .8, 0, shadow);
+      for (const x of [-.52, .52]) {
+        part(x < 0 ? 'shoulder-l' : 'shoulder-r', () => plate(.4, .24, .5, x, 1.5, 0, glow));
+        parts = gear;
+        plate(.26, .5, .3, x * 1.05, 1.15, -.06, suit, .3);
+        plate(.24, .25, .48, x * 1.05, .97, -.3, suit, .18);
+        plate(.24, .2, .24, x * 1.05, 1, -.55, shadow);
+        parts = hull;
+      }
+      plate(.48, .44, .48, 0, 1.78, 0, hullDark);
+      plate(.4, .11, .06, 0, 1.78, -.26, mat(0xffa040, 0xff7a20, 1.6));
+      part('helmet-crest', () => plate(.52, .1, .52, 0, 2.03, 0, glow));
+      // Launcher pod on the right shoulder, warheads visible from the front.
+      parts = gear;
+      plate(.48, .42, 1.45, .66, 1.82, -.1, mat(0x55603c, 0, 0, .84, .22, 'armor'));
+      part('pod-trim', () => plate(.06, .12, 1.1, .92, 1.85, -.05, glow));
+      drum(.1, .14, .25, .66, 1.82, .72, shadow, Math.PI / 2);
+      for (const y of [1.72, 1.92]) {
+        drum(.12, .12, .06, .55 + (y > 1.8 ? .22 : 0), y, -.9, shadow, Math.PI / 2);
+        drum(.08, .08, .12, .55 + (y > 1.8 ? .22 : 0), y, -.9, mat(0xd8392a, 0, 0, .6, .35, 'steel'), Math.PI / 2);
+        drum(.12, .12, .06, .77 - (y > 1.8 ? .22 : 0), y, -.9, shadow, Math.PI / 2);
+      }
+      addMuzzle(g, arms, .66, 1.82, -.96);
+      parts = hull;
+      part('backpack', () => plate(.5, .5, .26, 0, 1.2, .36, dark));
+    } else {
+      // Light rifleman: slim build, faction vest and helmet, rifle at the ready.
+      plate(.6, .62, .38, 0, 1.08, 0, armor);
+      plate(.66, .38, .44, 0, 1.16, 0, glow);
+      plate(.64, .1, .42, 0, .8, 0, shadow);
+      for (const x of [-.23, .23]) {
+        plate(.08, .53, .47, x, 1.13, 0, dark);
+        plate(.18, .16, .14, x, .92, -.25, dark);
+      }
+      part('backpack', () => plate(.42, .44, .22, 0, 1.12, .3, dark));
+      part('pack-roll', () => drum(.1, .12, .18, 0, 1.48, .3, metal), { shape: 'rod', protruding: true });
+      drum(.19, .2, .3, 0, 1.54, -.02, pale);
+      plate(.35, .095, .08, 0, 1.59, -.2, shadow);
+      part('helmet', () => {
+        drum(.16, .29, .13, 0, 1.82, 0, glow, 0, 0, 0, 10);
+        drum(.29, .31, .1, 0, 1.71, 0, glow, 0, 0, 0, 10);
+        drum(.185, .19, .022, 0, 1.89, 0, glow);
+        drum(.34, .34, .05, 0, 1.69, 0, glow);
+      }, { shape: 'helmet' });
+      // Bent sleeves and gloves travel together with the carried rifle.
+      parts = gear;
+      for (const x of [-.37, .37]) plate(.21, .46, .22, x, 1.14, -.11, armor, .5);
+      plate(.2, .2, .44, .32, 1.04, -.38, armor, .35, .3);
+      plate(.19, .19, .75, -.12, 1.04, -.49, armor, .28, -.74);
+      plate(.19, .17, .18, .23, 1.1, -.55, shadow);
+      plate(.2, .16, .16, .17, 1.16, -.78, shadow);
+      plate(.12, .14, .95, .22, 1.18, -.62, shadow);
+      plate(.13, .12, .32, .22, 1.18, -.2, mat(0x6e4930, 0, 0, .88, .05, 'wood'));
+      plate(.1, .2, .12, .22, 1.03, -.55, metal);
+      drum(.04, .04, .45, .22, 1.2, -1.28, shadow, Math.PI / 2);
+      addMuzzle(g, arms, .22, 1.2, -1.505);
+    }
+    tracker.mergeGroup(gear, arms, unitUvScale);
   }
-  tracker.mergeGroup(hull, g, unitUvScale);
+  tracker.mergeGroup(hull, g.userData.rig?.body ?? g, unitUvScale);
   if (hopper.size) {
     const pivot = new THREE.Group(); pivot.position.set(0, 1.36, 1.88);
     tracker.mergeGroup(hopper, pivot, unitUvScale); g.add(pivot); g.userData.hopper = pivot;
@@ -1399,6 +1587,9 @@ export function unitMesh(u) {
   if (turret.size) {
     const pivot = new THREE.Group(); pivot.position.z = pivotZ;
     tracker.mergeGroup(turret, pivot, unitUvScale); g.add(pivot); g.userData.turret = pivot;
+    const barrels = g.userData.slide = new THREE.Group();
+    tracker.mergeGroup(slide, barrels, unitUvScale); pivot.add(barrels);
+    for (const x of [-.24, .24]) addMuzzle(g, barrels, x, 1.52, -3.29 - pivotZ);
   }
   tracker.finish(g);
   // Yaw last, so walking lean and suspension pitch follow the unit's heading.
@@ -1410,61 +1601,6 @@ export function unitMesh(u) {
   return g;
 }
 const VEHICLES = new Set(['tank', 'collector', 'demolition']);
-const TURN_RATE = {tank: 2.6, collector: 3.2, demolition: 3.6};
-const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
-const turnToward = (current, target, step) => current + Math.max(-step, Math.min(step, wrapAngle(target - current)));
-// Units turn into their route, face targets while firing, and move with a
-// gait: infantry bob and sway, vehicles ride their suspension and raise dust.
-// Damage shows in how they move: wounded infantry stoop and limp, and
-// battered vehicles list to one side and shudder.
-const DUST_BASE = new THREE.Color(0xa1977a), DUST_SOOT = new THREE.Color(0x3e3830), dustColor = new THREE.Color();
-function animateUnit(entity, item, dt, now, effects, compact, state) {
-  const model = entity.group.children[0], turret = model.userData.turret;
-  const dx = item.x - entity.group.position.x, dz = item.z - entity.group.position.z;
-  const step = Math.hypot(dx, dz), continuous = entity.placed && step < 3;
-  entity.placed = true;
-  const speed = continuous && dt > 0 ? step / dt : 0;
-  entity.speed += (speed - entity.speed) * Math.min(1, dt * 10);
-  if (continuous && step > .002) entity.heading = Math.atan2(-dx, -dz);
-  const aiming = now < entity.aimUntil;
-  const desired = aiming && !turret ? entity.aimYaw : entity.heading;
-  if (desired !== undefined && !(item.unload_progress > 0)) model.rotation.y = turnToward(model.rotation.y, desired, (TURN_RATE[item.kind] || 9) * dt);
-  if (turret) {
-    turret.rotation.y = turnToward(turret.rotation.y, aiming ? wrapAngle(entity.aimYaw - model.rotation.y) : 0, 4.5 * dt);
-    const recoil = Math.max(0, (entity.recoilUntil - now) / 240) * .35;
-    turret.position.x = Math.sin(turret.rotation.y) * recoil;
-    turret.position.z = -.1 + Math.cos(turret.rotation.y) * recoil;
-  }
-  const vehicle = VEHICLES.has(item.kind), amount = Math.min(1, entity.speed / 2);
-  entity.gait += dt * entity.speed * (vehicle ? 1.6 : 3.4);
-  entity.hurt += (state / 2 - entity.hurt) * Math.min(1, dt * 3);
-  const hurt = entity.hurt;
-  if (vehicle) {
-    const list = entity.list * hurt;
-    const shudder = state === 2 ? (Math.sin(now * .055 + entity.list * 90) + .4 * Math.sin(now * .13)) * .012
-      : state === 1 ? Math.sin(now * .038 + entity.list * 90) * .004 : 0;
-    const terrain = effects.ground.sample(item.x, item.z, model.rotation.y);
-    model.position.y = Math.sin(entity.gait * 2.3) * .035 * amount + Math.abs(list) * .25 + shudder + terrain.y;
-    model.rotation.x = Math.sin(entity.gait * 1.7) * .015 * amount + shudder + terrain.pitch;
-    model.rotation.z = list + terrain.roll;
-    entity.dust += dt * amount;
-    if (entity.dust > (compact ? .2 : .1) && entity.group.visible) {
-      entity.dust = 0;
-      const back = item.kind === 'tank' ? 1.5 : 1.9, yaw = model.rotation.y;
-      const tint = terrain.soot > 0 ? dustColor.copy(DUST_BASE).lerp(DUST_SOOT, terrain.soot * .85).getHex() : 0xa1977a;
-      effects.emit('dust', { x: item.x + Math.sin(yaw) * back, y: .25, z: item.z + Math.cos(yaw) * back },
-        { size: (.8 + Math.random() * .5) * (1 + terrain.soot * .35), life: .7 + Math.random() * .4, vx: (Math.random() - .5) * .6,
-          vy: .35, vz: (Math.random() - .5) * .6, color: tint });
-    }
-  } else {
-    // The bad leg takes a short step and the body dips over it.
-    const stride = Math.sin(entity.gait), bad = Math.min(0, stride * Math.sign(entity.list));
-    const breathe = Math.sin(now * .004 + entity.list * 40) * .02 * hurt;
-    model.position.y = Math.abs(stride) * .13 * amount * (bad ? 1 - .7 * hurt : 1) - .04 * hurt;
-    model.rotation.z = Math.sign(entity.list) * .1 * hurt + (stride * .07 + bad * Math.sign(entity.list) * .22 * hurt) * amount;
-    model.rotation.x = -.1 * amount - .2 * hurt + breathe;
-  }
-}
 function healthBar(width) {
   const g = new THREE.Group();
   const bg = new THREE.Mesh(new THREE.PlaneGeometry(width, .18), new THREE.MeshBasicMaterial({color: 0x101a20, side: THREE.DoubleSide, depthTest: false}));
@@ -1481,17 +1617,20 @@ function oreMesh(deposit) {
   }
   const glow = new THREE.Mesh(new THREE.PlaneGeometry(6.5, 6.5), mats.get('ore-glow'));
   glow.rotation.x = -Math.PI / 2; glow.position.y = .02; group.add(glow);
-  const chunks = new THREE.InstancedMesh(new THREE.OctahedronGeometry(1), mats.get('ore'), 16);
-  let seed = Math.floor((deposit.id - 1) / 2);
-  const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-  const transform = new THREE.Object3D();
-  for (let i = 0; i < 16; i++) {
-    const angle = random() * Math.PI * 2, radius = random() * 2.2;
-    const size = .4 + random() * .55;
-    transform.position.set(Math.cos(angle) * radius, size * .45, Math.sin(angle) * radius);
-    transform.rotation.set(random() * .5, angle, random() * .5);
-    transform.scale.set(size, size * .8, size * .7);
+  const chunks = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1), mats.get('ore'), 34);
+  const random = seeded(Math.floor((deposit.id - 1) / 2));
+  const transform = new THREE.Object3D(), tint = new THREE.Color();
+  for (let i = 0; i < chunks.count; i++) {
+    const chips = i >= 14;
+    const angle = random() * Math.PI * 2, radius = chips ? 1 + random() * 1.45 : random() * 1.9;
+    const size = chips ? .09 + random() * .24 : .35 + random() * .52;
+    // Units walk through deposits. Keep the exposed ore low enough to see
+    // their knees even when a path crosses the richest part of the seam.
+    transform.position.set(Math.cos(angle) * radius, GROUND_Y, Math.sin(angle) * radius);
+    transform.rotation.set(random() * .085, angle, random() * .085);
+    transform.scale.set(size, size * (.15 + random() * .09), size * .8);
     transform.updateMatrix(); chunks.setMatrixAt(i, transform.matrix);
+    chunks.setColorAt(i, tint.setHex(chips ? 0xa27850 : i % 3 === 0 ? 0xd4aa70 : 0xffffff));
   }
   chunks.castShadow = true; chunks.receiveShadow = true; group.add(chunks);
   group.rotation.y = deposit.z < 0 ? Math.PI : 0;
@@ -1572,8 +1711,8 @@ export class BattlefieldRenderer {
     this.container = container; this.onSelect = onSelect; this.view = 'map';
     this.audio = audio; this.heard = new THREE.Vector3();
     const sound = this.sound = (name, x, z, options) => this.audio?.play(name, { ...this.hear(x, z), ...options });
-    this.scene = new THREE.Scene(); this.scene.background = new THREE.Color(0x78805b);
-    this.scene.fog = new THREE.Fog(0x78805b, 130, 230);
+    this.scene = new THREE.Scene(); this.scene.background = new THREE.Color(0x879a99);
+    this.scene.fog = new THREE.Fog(0x879a99, 146, 262);
     this.camera = new THREE.OrthographicCamera(-25, 25, 45, -45, .1, 300);
     this.camera.position.set(0, 110, 95); this.camera.lookAt(0, 0, 0);
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
@@ -1584,9 +1723,9 @@ export class BattlefieldRenderer {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.1;
     container.appendChild(this.renderer.domElement);
     this.productionQueues = new ProductionQueues(container, onCancelTraining, onEjectGarrisoned);
-    this.scene.add(new THREE.HemisphereLight(0xd6e2f0, 0x5b4a2e, 1.7));
-    const sun = new THREE.DirectionalLight(0xffdfa6, 3.5); sun.position.set(-30, 65, 25); sun.castShadow = true;
-    sun.shadow.mapSize.set(compact ? 1024 : 2048, compact ? 1024 : 2048); Object.assign(sun.shadow.camera, {left:-60,right:60,top:70,bottom:-70,near:1,far:160}); sun.shadow.bias = -0.0005; sun.shadow.normalBias = .03; this.scene.add(sun);
+    this.scene.add(new THREE.HemisphereLight(0xc8dfff, 0x807358, 1.86));
+    const sun = new THREE.DirectionalLight(0xffebcc, 4.1); sun.position.set(-52, 56, 27); sun.castShadow = true;
+    sun.shadow.mapSize.set(compact ? 1024 : 2048, compact ? 1024 : 2048); Object.assign(sun.shadow.camera, {left:-72,right:72,top:76,bottom:-76,near:1,far:185}); sun.shadow.bias = -0.0005; sun.shadow.normalBias = .03; this.scene.add(sun);
     const foliage = addEnvironment(this.scene, compact);
     this.defensePads = new Map();
     this.siteMarkers = new Map();
@@ -1682,12 +1821,16 @@ export class BattlefieldRenderer {
   update(snapshot, selectedIds = []) {
     if (!snapshot) return;
     const restarting = snapshot.time < this.lastTime;
-    const now = performance.now();
-    const dt = Math.min(.1, Math.max(0, (now - this.lastFrame) / 1000)) * (this.timeScale || 1);
-    this.lastFrame = now;
-    if (restarting) {
-      this.reset();
-    }
+    if (restarting) this.reset();
+    const frame = performance.now();
+    // Gameplay snapshots already include the speed setting. Repainting an order
+    // or a view change should not advance a stride. Let wrecks settle after play.
+    const dt = snapshot.outcome === 'playing'
+      ? Math.min(.4, Math.max(0, snapshot.time - this.lastTime))
+      : Math.min(.1, Math.max(0, (frame - this.lastFrame) / 1000)) * (this.timeScale || 1);
+    const time = this.combatEffects.time + dt;
+    const now = time * 1000;
+    this.lastFrame = frame;
     this.lastTime = snapshot.time;
     for (const pad of snapshot.defense_slots || []) {
       const key = `${pad.team}-${pad.slot}`;
@@ -1714,14 +1857,27 @@ export class BattlefieldRenderer {
       if (deposit.amount <= 0) continue;
       let field = this.oreFields.get(deposit.id);
       if (!field) { field = oreMesh(deposit); this.oreFields.set(deposit.id, field); this.scene.add(field); }
-      field.position.set(deposit.x, 0, deposit.z);
       field.scale.setScalar(.35 + .65 * deposit.amount / deposit.max_amount);
+      field.position.set(deposit.x, GROUND_Y * (1 - field.scale.y), deposit.z);
     }
     for (const [id, field] of this.oreFields) if (!oreIds.has(id)) {
-      this.scene.remove(field); field.traverse(object => object.geometry?.dispose()); this.oreFields.delete(id);
+      this.scene.remove(field);
+      field.traverse(object => { object.geometry?.dispose(); if (object.isInstancedMesh) object.dispose(); });
+      this.oreFields.delete(id);
     }
     const selected = selectedIds instanceof Set ? selectedIds : new Set(selectedIds);
     const alive = new Set();
+    // Pose the shooter before sampling its muzzle, even for newly placed units.
+    const reducedMotion = this.combatEffects.reducedMotion.matches;
+    const motion = { dt, time, effects: this.combatEffects, compact: this.compact, reduced: reducedMotion };
+    const shots = [], firing = new Map();
+    for (const shot of snapshot.shots || []) {
+      if (shot.id <= this.lastShotId) continue;
+      this.lastShotId = shot.id;
+      const key = `${shot.source_is_unit ? 'u' : 'b'}${shot.source_id}`;
+      shots.push({ key, shot });
+      firing.set(key, shot);
+    }
     let driving = 0;
     for (const item of [...snapshot.buildings, ...snapshot.units]) {
       const isUnit = 'state' in item, key = `${isUnit ? 'u' : 'b'}${item.id}`; alive.add(key);
@@ -1737,6 +1893,7 @@ export class BattlefieldRenderer {
         let hitTarget = null;
         if (isUnit) {
           hitTarget = new THREE.Mesh(new THREE.SphereGeometry(['tank', 'collector', 'demolition'].includes(item.kind) ? 1.65 : 1.05, 8, 6), new THREE.MeshBasicMaterial({transparent: true, opacity: 0, depthWrite: false}));
+          hitTarget.visible = false; // Raycast directly, without submitting a transparent draw.
           hitTarget.position.y = 1; group.add(hitTarget);
         }
         const selection = ring(isUnit && ['tank', 'demolition'].includes(item.kind) ? 1.8 : 1.25, 0x9eff40, .95); selection.visible = false; group.add(selection);
@@ -1754,19 +1911,21 @@ export class BattlefieldRenderer {
           scrapMetal: mat(0x5c6368, 0, 0, .48, .68, 'steel'),
           wire: mat(0xd89634, 0x2ec8ff, .45, .5, .5, 'tread'),
         }, { kind: item.kind, list });
-        this.scene.add(group); entity = {group, selection, hp, hitTarget, cargo, damage, kind: item.kind, isUnit, selectable: false, recoilUntil: 0, emission: 0,
+        this.scene.add(group); entity = {group, selection, hp, hitTarget, cargo, damage, kind: item.kind, isUnit, selectable: false, emission: 0,
           sparkTimer: 0, nextSpark: .3 + Math.random() * .5, looseTimer: 0,
-          placed: false, speed: 0, gait: 0, dust: 0, heading: undefined, aimYaw: 0, aimUntil: 0,
+          ...motionState(item.id),
           // Health and where the last hit came from, for the damage shown on the model.
           fraction: 1, hitFrom: null, hitAt: -Infinity,
           // Which way a battered vehicle lists, or which leg a wounded soldier favors.
-          hurt: 0, list}; this.entities.set(key, entity);
+          list}; this.entities.set(key, entity);
       }
       const fraction = entity.fraction = Math.max(0, item.hp / item.max_hp), state = condition(fraction);
-      if (isUnit) animateUnit(entity, item, dt, now, this.combatEffects, this.compact, state);
+      if (isUnit || item.kind === 'emplacement') {
+        animateModel(entity, item, firing.get(key), state, motion);
+      }
       entity.group.position.set(item.x, 0, item.z);
       entity.group.visible = item.state !== 'garrison';
-      entity.cargo?.update(item, snapshot.buildings, dt, this.combatEffects.reducedMotion.matches);
+      entity.cargo?.update(item, snapshot.buildings, dt, reducedMotion);
       if (entity.cargo) {
         const pouring = item.unload_progress >= POUR_START && entity.group.visible;
         if (pouring && !entity.pouring) this.sound('pour', item.x, item.z);
@@ -1778,7 +1937,6 @@ export class BattlefieldRenderer {
         entity.group.children[0].scale.y = .25 + .75 * (1 - item.construction_remaining / item.construction_time);
       }
       if (item.kind === 'emplacement') {
-        entity.group.children[0].rotation.y = item.facing;
         entity.hp.position.y = 3;
       } else if (item.kind === 'ore_depot') {
         entity.hp.position.y = 3;
@@ -1798,18 +1956,13 @@ export class BattlefieldRenderer {
       entity.hp.userData.fill.material.color.setHex([0x76e6a3, 0xf8c65f, 0xff7065][state]);
       entity.hp.quaternion.copy(this.camera.quaternion);
     }
-    for (const shot of snapshot.shots || []) {
-      if (shot.id <= this.lastShotId) continue;
-      this.lastShotId = shot.id;
-      const entity = this.entities.get(`${shot.source_is_unit ? 'u' : 'b'}${shot.source_id}`);
-      if (entity && shot.source_is_unit) {
-        entity.aimYaw = Math.atan2(shot.x - shot.target_x, shot.z - shot.target_z);
-        entity.aimUntil = now + (shot.kind === 'tank' ? 2600 : 1400);
-        if (shot.kind === 'tank') entity.recoilUntil = now + 240;
-      }
+    for (const { key, shot } of shots) {
       const victim = this.entities.get(`${shot.target_is_unit ? 'u' : 'b'}${shot.target_id}`);
       if (victim) { victim.hitFrom = shot; victim.hitAt = now; }
-      this.combatEffects.fire(shot);
+      const source = alive.has(key) && firing.get(key) === shot && this.entities.get(key);
+      const muzzles = source && source.group.visible && source.group.children[0].userData.muzzles;
+      const muzzle = muzzles ? muzzles[shot.id % muzzles.length] : null;
+      this.combatEffects.fire(shot, muzzle);
     }
     for (const blast of snapshot.explosions || []) {
       if (blast.id <= (this.lastExplosionId || 0)) continue;
@@ -1831,7 +1984,6 @@ export class BattlefieldRenderer {
       player: snapshot.buildings.some(r => r.team === 'player' && r.kind === 'refinery' && r.hp > 0 && r.construction_remaining <= 0),
       enemy: snapshot.buildings.some(r => r.team === 'enemy' && r.kind === 'refinery' && r.hp > 0 && r.construction_remaining <= 0),
     };
-    const reducedMotion = this.combatEffects.reducedMotion.matches;
     for (const b of snapshot.buildings) {
       if (b.kind !== 'ore_depot' || b.hp <= 0 || b.construction_remaining > 0) continue;
       activeDepots.add(b.id);
@@ -1864,8 +2016,8 @@ export class BattlefieldRenderer {
     }
     this.combatEffects.update(dt, this.camera);
     this.audio?.setRumble(1 - Math.exp(-driving / 5));
-    const shake = this.combatEffects.reducedMotion.matches ? 0 : this.combatEffects.shake;
-    const quake = this.combatEffects.reducedMotion.matches ? 0 : 1.6 * this.combatEffects.demolitionShake ** 2;
+    const shake = reducedMotion ? 0 : this.combatEffects.shake;
+    const quake = reducedMotion ? 0 : 1.6 * this.combatEffects.demolitionShake ** 2;
     const focusZ = this.view === 'base' ? 30 : 0;
     this.camera.position.set(
       Math.sin(now * .07) * shake + Math.sin(now * .113) * quake,

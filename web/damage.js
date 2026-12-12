@@ -1,4 +1,5 @@
 import * as THREE from './three.module.js';
+import { CRUTCH_LENGTH } from './unit-motion.js';
 
 // Health marks. The simulation slows units at the same two marks
 // (DAMAGED_HEALTH and CRITICAL_HEALTH in src/simulation.rs).
@@ -102,7 +103,7 @@ export class ModelDamage {
     this.model = model; this.profile = PROFILES[profile]; this.materials = materials;
     this.kind = options.kind || profile; this.list = options.list ?? .08;
     this.wounds = []; this.parts = null; this.partByMesh = null; this.rubble = null; this.vented = 0;
-    this.breakable = []; this.detached = []; this.bandages = null; this.bandageStage = 0;
+    this.breakable = []; this.detached = []; this.bandageStage = 0;
     this.scars = []; this.sparkSockets = [];
   }
   /**
@@ -368,71 +369,68 @@ export class ModelDamage {
   // Attach bandages, splints and field dressings as infantry take wounds.
   updateBandages() {
     if (this.bandageStage >= this.wounds.length) return;
-    if (!this.bandages) {
-      this.bandages = new THREE.Group();
-      this.bandages.userData.bandages = true;
-      this.model.add(this.bandages);
-    }
+    const { body, arms, legs, crutch } = this.model.userData.rig;
+    const side = Math.sign(this.list) || 1;
+    const { thigh, shin } = legs[side < 0 ? 0 : 1];
     const gauze = accessoryMaterial(this.materials, 'bandage', 0xe2dbc8);
     const blood = accessoryMaterial(this.materials, 'blood', 0x961816);
     const strap = accessoryMaterial(this.materials, 'strap', 0x251d17);
     const splint = accessoryMaterial(this.materials, 'splint', 0xb07d4b);
-    const add = (geometry, material, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const add = (parent, geometry, material, x, y, z, rx = 0, ry = 0, rz = 0) => {
       const mesh = new THREE.Mesh(geometry, material);
       mesh.position.set(x, y, z);
       mesh.rotation.set(rx, ry, rz);
       mesh.castShadow = true; mesh.receiveShadow = true;
       mesh.userData.bandages = true;
-      this.bandages.add(mesh);
+      parent.add(mesh);
       return mesh;
     };
-    const side = Math.sign(this.list) || 1;
     const rocket = this.kind === 'rocket';
     const legX = side * (rocket ? .22 : .17);
     while (this.bandageStage < this.wounds.length) {
       this.bandageStage++;
       if (this.bandageStage === 1) {
         const w = rocket ? .37 : .28, d = rocket ? .41 : .33;
-        add(new THREE.BoxGeometry(w, .21, d), gauze, legX, .44, 0);
-        add(new THREE.BoxGeometry(w * .62, .11, .022), blood, legX + side * .02, .44, -(d / 2 + .006));
-        add(new THREE.BoxGeometry(.022, .11, d * .58), blood, legX + side * (w / 2 + .006), .44, -.02);
-        add(new THREE.BoxGeometry(w + .03, .05, d + .03), strap, legX, .58, 0);
+        add(shin, new THREE.BoxGeometry(w, .21, d), gauze, legX, .44, 0);
+        add(shin, new THREE.BoxGeometry(w * .62, .11, .022), blood, legX + side * .02, .44, -(d / 2 + .006));
+        add(shin, new THREE.BoxGeometry(.022, .11, d * .58), blood, legX + side * (w / 2 + .006), .44, -.02);
+        add(thigh, new THREE.BoxGeometry(w + .03, .05, d + .03), strap, legX, .58, 0);
         if (!rocket) {
-          add(new THREE.CylinderGeometry(.212, .212, .08, 10), gauze, 0, 1.63, -.02);
-          add(new THREE.BoxGeometry(.09, .06, .03), blood, -side * .16, 1.63, -.14);
+          add(body, new THREE.CylinderGeometry(.212, .212, .08, 10), gauze, 0, 1.63, -.02);
+          add(body, new THREE.BoxGeometry(.09, .06, .03), blood, -side * .16, 1.63, -.14);
         }
       } else if (this.bandageStage === 2) {
         // Slim diagonal torso sling so the faction vest remains clearly visible.
-        add(new THREE.BoxGeometry(rocket ? .88 : .69, .12, rocket ? .56 : .46), gauze, 0, 1.18, 0, 0, 0, side * .52);
-        add(new THREE.BoxGeometry(.16, .10, .025), blood, side * .04, 1.18, rocket ? -.29 : -.24, 0, 0, side * .25);
-        add(new THREE.BoxGeometry(.14, .09, .025), blood, -side * .08, 1.21, rocket ? .29 : .24);
+        add(body, new THREE.BoxGeometry(rocket ? .88 : .69, .12, rocket ? .56 : .46), gauze, 0, 1.18, 0, 0, 0, side * .52);
+        add(body, new THREE.BoxGeometry(.16, .10, .025), blood, side * .04, 1.18, rocket ? -.29 : -.24, 0, 0, side * .25);
+        add(body, new THREE.BoxGeometry(.14, .09, .025), blood, -side * .08, 1.21, rocket ? .29 : .24);
         const armX = -side * (rocket ? .56 : .37);
-        add(new THREE.BoxGeometry(rocket ? .30 : .21, .16, rocket ? .34 : .25), gauze, armX, 1.0, -.12, rocket ? 0 : -.6);
-        add(new THREE.BoxGeometry(rocket ? .12 : .09, .08, rocket ? .16 : .12), blood, armX - side * .09, 1.0, -.14, rocket ? 0 : -.6);
+        add(arms, new THREE.BoxGeometry(rocket ? .30 : .21, .16, rocket ? .34 : .25), gauze, armX, 1.0, -.12, rocket ? 0 : -.6);
+        add(arms, new THREE.BoxGeometry(rocket ? .12 : .09, .08, rocket ? .16 : .12), blood, armX - side * .09, 1.0, -.14, rocket ? 0 : -.6);
         if (rocket) {
           // Cover the torn left shoulder armor gap; never bandage over a closed steel helmet.
-          add(new THREE.BoxGeometry(.38, .18, .44), gauze, -.50, 1.44, 0);
-          add(new THREE.BoxGeometry(.22, .09, .26), blood, -.54, 1.49, -.04);
+          add(body, new THREE.BoxGeometry(.38, .18, .44), gauze, -.50, 1.44, 0);
+          add(body, new THREE.BoxGeometry(.22, .09, .26), blood, -.54, 1.49, -.04);
         } else {
           // Snug cranium bandage revealed after helmet flies off, with front (-Z) jaw strap.
-          add(new THREE.CylinderGeometry(.205, .212, .16, 10), gauze, 0, 1.66, -.02);
-          add(new THREE.BoxGeometry(.18, .04, .34), gauze, 0, 1.73, -.02);
-          add(new THREE.BoxGeometry(.14, .08, .03), blood, .04 * side, 1.67, -.215);
-          add(new THREE.BoxGeometry(.22, .06, .09), gauze, 0, 1.49, -.16);
-          for (const s of [-1, 1]) add(new THREE.BoxGeometry(.05, .14, .03), gauze, s * .04, 1.54, .19, .22, 0, s * .22);
-          add(new THREE.BoxGeometry(.14, .16, .18), gauze, -side * .34, .78, .05);
-          add(new THREE.BoxGeometry(.15, .04, .19), strap, -side * .34, .82, .05);
+          add(body, new THREE.CylinderGeometry(.205, .212, .16, 10), gauze, 0, 1.66, -.02);
+          add(body, new THREE.BoxGeometry(.18, .04, .34), gauze, 0, 1.73, -.02);
+          add(body, new THREE.BoxGeometry(.14, .08, .03), blood, .04 * side, 1.67, -.215);
+          add(body, new THREE.BoxGeometry(.22, .06, .09), gauze, 0, 1.49, -.16);
+          for (const s of [-1, 1]) add(body, new THREE.BoxGeometry(.05, .14, .03), gauze, s * .04, 1.54, .19, .22, 0, s * .22);
+          add(body, new THREE.BoxGeometry(.14, .16, .18), gauze, -side * .34, .78, .05);
+          add(body, new THREE.BoxGeometry(.15, .04, .19), strap, -side * .34, .82, .05);
         }
       } else if (this.bandageStage === 3) {
         // Place wooden splints OUTSIDE the gauze wrap so they are clearly visible.
         const offset = rocket ? .20 : .165;
-        for (const s of [-1, 1]) add(new THREE.BoxGeometry(.05, .54, .11), splint, legX + s * offset, .38, 0);
-        for (const y of [.24, .54]) add(new THREE.BoxGeometry(rocket ? .47 : .38, .055, rocket ? .43 : .36), strap, legX, y, 0);
-        // Always mount the crutch on the left (-X) side to clear right-hand rifle & right-shoulder rocket pod.
-        const crutchX = rocket ? -.66 : -.44;
-        add(new THREE.BoxGeometry(.14, .08, .32), gauze, crutchX, 1.14, -.02);
-        add(new THREE.CylinderGeometry(.052, .038, 1.18, 6), splint, crutchX - .05, .57, -.03, 0, 0, .09);
-        add(new THREE.BoxGeometry(.09, .06, .22), splint, crutchX - .02, .72, -.02);
+        for (const s of [-1, 1]) add(shin, new THREE.BoxGeometry(.05, .54, .11), splint, legX + s * offset, .38, 0);
+        for (const [joint, y] of [[shin, .24], [thigh, .54]]) {
+          add(joint, new THREE.BoxGeometry(rocket ? .47 : .38, .055, rocket ? .43 : .36), strap, legX, y, 0);
+        }
+        add(crutch, new THREE.BoxGeometry(.14, .08, .32), gauze, 0, 0, 0);
+        add(crutch, new THREE.CylinderGeometry(.052, .038, CRUTCH_LENGTH, 6), splint, 0, -CRUTCH_LENGTH / 2, 0);
+        add(crutch, new THREE.BoxGeometry(.09, .06, .22), splint, 0, -.42, 0);
       }
     }
   }

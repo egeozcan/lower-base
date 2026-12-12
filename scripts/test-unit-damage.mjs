@@ -53,7 +53,7 @@ function installCanvasStub() {
 }
 
 installCanvasStub();
-const { unitMesh, buildingMesh } = await import('../web/renderer.js');
+const { unitMesh, buildingMesh, BattlefieldRenderer } = await import('../web/renderer.js');
 const { ModelDamage, sootVariant } = await import('../web/damage.js');
 const { CombatEffects } = await import('../web/combat-effects.js');
 const { surfaceY } = await import('../web/terrain-damage.js');
@@ -238,6 +238,12 @@ test('CombatEffects simulates typed bouncing fallen parts, bouncing electric spa
   }
 });
 
+function dressings(model) {
+  const result = [];
+  model.traverse(child => { if (child.isMesh && child.userData.bandages) result.push(child); });
+  return result;
+}
+
 test('wounded infantry gain progressive bandages, splints, crutches, and shed gear', () => {
   const materials = makeDamageMaterials();
   const soldier = unitMesh({ kind: 'soldier', team: 'player' });
@@ -245,21 +251,20 @@ test('wounded infantry gain progressive bandages, splints, crutches, and shed ge
 
   soldierDamage.update(.88, { x: 0, z: -5 });
   assert.equal(soldierDamage.wounds.length, 1, 'first hit (<100% HP) should open wound 1 and bandage infantry');
-  assert.ok(soldierDamage.bandages, 'wounded soldier should create bandages group');
-  assert.equal(soldierDamage.bandages.parent, soldier);
-  const stage1Count = soldierDamage.bandages.children.length;
+  assert.ok(dressings(soldier).some(m => m.parent === soldier.userData.rig.legs[0].shin));
+  const stage1Count = dressings(soldier).length;
   assert.ok(stage1Count >= 4, 'wound 1 should attach leg bandage, bleed pad, tourniquet, and brow wrap');
   const firstDetached = soldierDamage.takeDetached().map(p => p.id);
   assert.ok(firstDetached.includes('pack-roll'), 'wound 1 should knock off pack-roll');
   const helmet = soldierDamage.breakable.find(e => e.id === 'helmet');
   assert.equal(helmet.state, 1, 'wound 1 should knock soldier helmet askew');
-  for (const child of soldierDamage.bandages.children) {
+  for (const child of dressings(soldier)) {
     assert.ok(child.position.x <= 0.19, 'stage 1 leg wrap should sit on the favored left leg (list < 0)');
   }
 
   soldierDamage.update(.45, { x: 0, z: -5 });
   assert.equal(soldierDamage.wounds.length, 2);
-  const stage2Count = soldierDamage.bandages.children.length;
+  const stage2Count = dressings(soldier).length;
   assert.ok(stage2Count > stage1Count, 'damaged soldier should gain full head bandage, chest sash, forearm wrap, and trauma pouch');
   const secondDetached = soldierDamage.takeDetached().map(p => p.id);
   assert.ok(secondDetached.includes('helmet'), 'damaged soldier helmet should blow off to reveal crown bandage');
@@ -269,17 +274,17 @@ test('wounded infantry gain progressive bandages, splints, crutches, and shed ge
 
   soldierDamage.update(.2, { x: 0, z: -5 });
   assert.equal(soldierDamage.wounds.length, 3);
-  const stage3Count = soldierDamage.bandages.children.length;
+  const stage3Count = dressings(soldier).length;
   assert.ok(stage3Count > stage2Count, 'critical soldier should gain leg splint and crutch');
   const thirdDetached = soldierDamage.takeDetached().map(p => p.id);
   assert.ok(thirdDetached.includes('backpack'), 'critical soldier backpack should fly off');
   assert.equal(backpack.state, 2);
 
-  const colors = new Set(soldierDamage.bandages.children.map(m => m.material.color.getHex()));
+  const colors = new Set(dressings(soldier).map(m => m.material.color.getHex()));
   for (const expected of [0xe2dbc8, 0x961816, 0x251d17, 0xb07d4b]) {
     assert.ok(colors.has(expected), `expected wounded accessory color 0x${expected.toString(16)}`);
   }
-  for (const child of soldierDamage.bandages.children) {
+  for (const child of dressings(soldier)) {
     assert.equal(child.userData.bandages, true);
     assert.equal(child.geometry.attributes.soot, undefined, 'bandages must stay clean of soot shader attribute');
   }
@@ -292,8 +297,8 @@ test('wounded infantry gain progressive bandages, splints, crutches, and shed ge
   assert.ok(rocketDamage.takeDetached().some(p => p.id === 'shoulder-l'), 'rocket wound 2 should blow off left shoulder armor');
   rocketDamage.update(.2, { x: 0, z: 5 });
   assert.ok(rocketDamage.takeDetached().some(p => p.id === 'helmet-crest'), 'rocket wound 3 should blow off helmet crest');
-  assert.ok(rocketDamage.bandages.children.length >= 12, 'critical rocket trooper should wear full wounded gear');
-  for (const child of rocketDamage.bandages.children) {
+  assert.ok(dressings(rocket).length >= 12, 'critical rocket trooper should wear full wounded gear');
+  for (const child of dressings(rocket)) {
     assert.ok(child.position.y < 1.65, `rocket trooper should not wear bandages on closed helmet (y=${child.position.y})`);
     assert.ok(child.position.x < .45, `rocket trooper accessories should clear right shoulder pod (x=${child.position.x})`);
   }
@@ -342,4 +347,208 @@ test('building and unit meshes carry valid UVs and textured materials while pres
     assert.ok(texturedCount >= meshCount - 2, `${kind} meshes should carry diffuse and bump maps (excluding emissive lamps/skin)`);
     assert.ok(hexColors.has(0xc63227), `${kind} should preserve enemy faction accent color 0xc63227`);
   }
+});
+
+// Exercise the real snapshot, animation, damage and particle paths without a GPU.
+function motionScene(t, kind, team = 'player') {
+  const scene = new THREE.Scene();
+  const effects = new CombatEffects(scene, false, {
+    grass: { meshes: [], spots: [] }, trees: { trunks: null, meshes: [], spots: [] },
+  });
+  const renderer = Object.assign(Object.create(BattlefieldRenderer.prototype), {
+    scene, camera: makeCamera(), combatEffects: effects, point: new THREE.Vector3(),
+    container: {}, productionQueues: { update() {}, reset() {} }, renderer: { render() {} },
+    entities: new Map(), oreFields: new Map(), siteMarkers: new Map(), depotConveyors: new Map(),
+  });
+  renderer.reset();
+  t.after(() => { renderer.reset(); effects.dispose(); });
+  const unit = kind !== 'emplacement';
+  const item = { id: 1, team, kind, x: 0, z: 5, hp: 100, max_hp: 100 };
+  if (unit) item.state = 'attack';
+  else item.facing = -Math.PI / 2;
+  const snapshot = { time: 0, outcome: 'playing', units: unit ? [item] : [], buildings: unit ? [] : [item], ore: [], shots: [] };
+  function advance(dt) {
+    snapshot.time += dt;
+    renderer.update(snapshot);
+  }
+  advance(0);
+  const entity = renderer.entities.get(unit ? 'u1' : 'b1');
+  return { renderer, snapshot, advance, effects, entity, item, model: entity.group.children[0] };
+}
+
+test('alternating steps plant under load, follow distance and settle without drifting', t => {
+  for (const kind of ['soldier', 'rocket']) {
+    const { advance, entity, item, model } = motionScene(t, kind);
+    const { legs, body } = model.userData.rig;
+    const foot = i => legs[i].boot.localToWorld(new THREE.Vector3(0, 0, 0));
+    const stride = kind === 'rocket' ? 2.45 : 2.7;
+    const move = fraction => { item.z -= stride * fraction; advance(stride * fraction / 6); };
+    move(.25);
+    move(.25);
+    const planted = foot(0);
+    assert.ok(Math.abs(planted.y - surfaceY(item.x, item.z)) < .01);
+    assert.ok(foot(1).y > planted.y + .2);
+    move(.07);
+    assert.ok(foot(0).distanceTo(planted) < .01, 'the planted boot holds its ground');
+    move(.25);
+    move(.25);
+    assert.ok(foot(0).y > foot(1).y + .2, 'the other boot takes the load');
+    const gait = entity.gait;
+    advance(.4); advance(.4);
+    assert.equal(entity.gait, gait);
+    for (const i of [0, 1]) assert.ok(Math.abs(foot(i).y - surfaceY(item.x, item.z)) < .001);
+    const idle = body.rotation.x;
+    advance(.1);
+    assert.notEqual(body.rotation.x, idle, 'breathing continues while idle');
+    item.state = 'garrison'; advance(.05);
+    item.state = 'attack'; item.x = 2; advance(.05);
+    assert.equal(entity.speed, 0);
+    item.z += 12; advance(.1);
+    assert.equal(entity.gait, gait, 'a placement jump cannot create a step');
+  }
+});
+
+test('first shots use the posed muzzle, react once, settle, and reset on rewind', t => {
+  for (const kind of ['soldier', 'rocket', 'tank', 'emplacement']) {
+    const { renderer, advance, snapshot, model, effects } = motionScene(t, kind, 'enemy');
+    const { rig, slide, muzzles, turret } = model.userData;
+    const shot = { id: 1, source_id: 1, source_is_unit: kind !== 'emplacement', x: 0, z: 5, source_y: 1.6,
+      kind: kind === 'emplacement' ? 'tank' : kind, target_is_unit: true, target_id: 9, target_x: 15, target_z: 5, target_y: 1 };
+    snapshot.shots.push(shot);
+    const travel = () => {
+      if (slide) return slide.position.z;
+      rig.arms.updateMatrix();
+      return new THREE.Vector3(0, kind === 'rocket' ? 1.48 : 1.3, 0).applyMatrix4(rig.arms.matrix).z;
+    };
+    advance(.02);
+    const fired = travel();
+    assert.ok(fired > .04, kind);
+    const start = effects.projectiles[0].start;
+    assert.ok(start.x > .7 && Math.abs(start.z - 5) < 1, 'faces the new target immediately');
+    assert.ok(muzzles.some(m => m.getWorldPosition(new THREE.Vector3()).distanceTo(start) < 1e-6));
+    if (turret) assert.equal(turret.position.z, -.1, 'turret stays on its pivot');
+    advance(0);
+    assert.equal(effects.projectiles.length, 1);
+    assert.equal(travel(), fired);
+    advance(.065);
+    assert.ok(travel() < fired, 'an old shot cannot restart recoil');
+    advance(.4);
+    assert.ok(Math.abs(travel()) < .001);
+    assert.equal(effects.projectiles.length, 0);
+    snapshot.shots = [];
+    advance(-snapshot.time);
+    assert.equal(renderer.lastShotId, 0);
+    assert.equal(effects.time, 0);
+    assert.equal(effects.glow.particles.length, 0);
+  }
+});
+
+test('long frames show a flash even for a missing shooter, without replaying on redraw', t => {
+  const { snapshot, advance, effects } = motionScene(t, 'soldier');
+  snapshot.shots = [{ id: 1, source_id: 42, source_is_unit: true, kind: 'soldier', x: 0, z: 0, source_y: 1,
+    target_is_unit: true, target_id: 1, target_x: 0, target_z: 5, target_y: 1 }];
+  advance(.4);
+  const flashes = () => effects.glow.particles.filter(p => p.type === 'flash' && p.z < 2);
+  assert.equal(flashes().length, 1);
+  advance(0);
+  assert.equal(flashes().length, 1);
+  advance(.1);
+  assert.equal(flashes().length, 0);
+});
+
+test('reduced motion keeps facing and game positions with quiet joints and no kick', t => {
+  for (const kind of ['soldier', 'rocket', 'tank']) {
+    const { item, entity, model, snapshot, advance, effects } = motionScene(t, kind);
+    effects.reducedMotion.matches = true;
+    item.z -= 1;
+    advance(.2);
+    assert.equal(entity.group.position.z, item.z);
+    const { rig, slide } = model.userData;
+    if (rig) assert.equal(rig.body.rotation.x, 0);
+    snapshot.shots = [{ id: 1, source_id: 1, source_is_unit: true, kind, x: 0, z: 4, source_y: 1,
+      target_is_unit: true, target_id: 6, target_x: -15, target_z: 4, target_y: 1 }];
+    advance(.02);
+    assert.equal((slide || rig.arms).position.z, 0);
+    assert.ok(effects.projectiles[0].start.x < -.7);
+  }
+});
+
+test('resuming a walk after firing keeps the same pose across a redraw', t => {
+  const { item, snapshot, advance, model } = motionScene(t, 'soldier');
+  snapshot.shots = [{ id: 1, source_id: 1, source_is_unit: true, kind: item.kind, x: 0, z: 5, source_y: 1,
+    target_is_unit: true, target_id: 6, target_x: -15, target_z: 5, target_y: 1 }];
+  advance(.02);
+  item.z -= .45;
+  advance(.07);
+  const { arms } = model.userData.rig;
+  const before = arms.getWorldQuaternion(new THREE.Quaternion());
+  advance(0);
+  assert.ok(before.angleTo(arms.getWorldQuaternion(new THREE.Quaternion())) < 1e-6);
+});
+
+test('a close hit retains its muzzle flash and impact without a backward trail', t => {
+  const { effects, snapshot, advance } = motionScene(t, 'tank');
+  const sounds = [];
+  effects.sound = name => sounds.push(name);
+  snapshot.shots = [{ id: 1, source_id: 1, source_is_unit: true, kind: 'tank', x: 0, z: 5, source_y: 1.6,
+    target_is_unit: true, target_id: 6, target_x: 0, target_z: 2.7, target_y: 1 }];
+  advance(.035);
+  const projectile = effects.projectiles[0];
+  assert.ok(projectile.start.z < projectile.end.z);
+  assert.equal(projectile.mesh.visible, false);
+  assert.equal(effects.glow.particles.filter(p => p.type === 'flash').length, 1);
+  advance(.12);
+  assert.deepEqual(sounds, ['cannon', 'impact']);
+});
+
+test('a limp keeps thigh straps attached, the planted boot still and the crutch above ground', t => {
+  for (const kind of ['soldier', 'rocket']) for (const side of [-1, 1]) {
+    const { entity, model, item, advance } = motionScene(t, kind);
+    const { legs } = model.userData.rig;
+    entity.list = entity.damage.list = side * .1;
+    item.hp = 20;
+    for (let i = 0; i < 6; i++) advance(.4);
+    const leg = legs[side < 0 ? 0 : 1];
+    const straps = dressings(model).filter(m => m.material.color.getHex() === 0x251d17 && m.position.x * side > 0);
+    assert.ok(straps.some(m => m.parent === leg.thigh));
+    assert.ok(straps.some(m => m.parent === leg.shin));
+    const crutch = dressings(model).find(m => m.geometry.type === 'CylinderGeometry' && m.geometry.parameters.height > 1);
+    let planted = 0, previous;
+    for (let i = 0; i < 90; i++) {
+      item.z -= .055; advance(1 / 60);
+      const floor = surfaceY(item.x, item.z);
+      assert.ok(new THREE.Box3().setFromObject(crutch, true).min.y >= floor - .005);
+      const foot = leg.boot.localToWorld(new THREE.Vector3());
+      // Measure contact during steady motion, excluding the initial weight
+      // transfer and the first small lift as the swinging foot leaves the soil.
+      if (i > 6 && Math.abs(foot.y - floor) < 1e-7) {
+        if (previous) { assert.ok(foot.distanceTo(previous) < .002); planted++; }
+        previous = foot;
+      } else previous = null;
+    }
+    assert.ok(planted > 6, 'the injured foot must take weight during each cycle');
+  }
+});
+
+test('ore stays embedded below knee height as it depletes and releases its instances', t => {
+  const { renderer, snapshot, advance } = motionScene(t, 'soldier');
+  const deposit = { id: 1, x: -10, z: 15, amount: 100, max_amount: 100 };
+  snapshot.ore.push(deposit);
+  advance(.1);
+  const field = renderer.oreFields.get(deposit.id);
+  const chunks = field.children.find(child => child.isInstancedMesh);
+  const ground = surfaceY(deposit.x, deposit.z);
+  for (const amount of [100, 25, 1]) {
+    deposit.amount = amount;
+    advance(.1);
+    const bounds = new THREE.Box3().setFromObject(chunks);
+    assert.ok(bounds.min.y < ground && bounds.max.y > ground);
+    assert.ok(bounds.max.y < ground + .3);
+  }
+  let disposed = false;
+  chunks.addEventListener('dispose', () => { disposed = true; });
+  deposit.amount = 0;
+  advance(.1);
+  assert.equal(renderer.oreFields.size, 0);
+  assert.ok(disposed);
 });

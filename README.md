@@ -79,6 +79,20 @@ The opposing commander adjusts its production to your army, retreats when an inc
 
 The Rust game simulation lives in `src/simulation.rs`, with a small WebAssembly bridge in `src/lib.rs`. The browser UI and renderer live in `web/`. Run `cargo test` for the simulation tests; rebuild the WebAssembly module after changing Rust code.
 
+### Battlefield animation
+
+`web/unit-motion.js` poses infantry and vehicles from the distance traveled
+between snapshots. Shot events drive recoil and the renderer places flashes
+at the animated model's muzzle. These effects follow game speed and pause
+with the match. The browser's reduced motion setting turns off the walking
+cycle, breathing, recoil and suspension bounce while keeping unit positions,
+facing and shot flashes visible.
+
+Run `node --test scripts/test-*.mjs` after a local build. For a visual check,
+start a Deathmatch, switch to **Base**, select **½×** speed and send the
+starting squad. Open [the damage showcase](http://localhost:8000/?showcase=damage)
+to compare healthy, wounded, Damaged and Critical units side by side.
+
 ## Unit navigation
 
 Movement lives in `src/navigation.rs` and works in two layers:
